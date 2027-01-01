@@ -24,7 +24,7 @@ See [docs/BEHAVIOR.md](docs/BEHAVIOR.md) for details and regression notes.
 | Path | Role |
 | --- | --- |
 | `backend/` | HTTP API, job runner, [yt-dlp](https://github.com/yt-dlp/yt-dlp), HLS smart-clip fallback |
-| `ui/` | Minimal web UI (progress + save to PC) |
+| `ui/` | Download queue with link entry, search, progress, preview and PC downloads |
 | `extension/` | Chrome extension (stream sniffer, clip bar, merge) |
 | `deploy/` | Docker Compose |
 
@@ -57,6 +57,13 @@ python -m backend.main
 ```
 
 Open **http://localhost:8090/** for the web UI.
+
+### Using the download queue
+
+- Choose **Add link** for a video page or direct media URL. Enter a file name and time range if needed. Leave both times blank to download the whole video. For sites that need browser headers or an embedded player, use the extension.
+- Filter by status, search by title or source, and expand a row for details. The play button previews a finished clip when the browser supports its format.
+- **Auto-save to PC** is on by default for both PC and NAS jobs. Keep the queue visible and allow multiple browser downloads if prompted. **Save** always lets you request a copy manually. A NAS subfolder only changes where the server writes the file.
+- Removing a finished job keeps the server file by default. Check **Also delete file from server** to delete it. Restart the backend after updating to enable list-only removal.
 
 ## Chrome extension
 
@@ -122,6 +129,7 @@ The NAS address stays the main server in the extension. Each job probes the PC (
 | `GET` | `/api/jobs/{id}` | Job status |
 | `GET` | `/api/jobs/{id}/file` | Download finished file |
 | `POST` | `/api/jobs/{id}/cancel` | Stop a pending/running job (kills ffmpeg/yt-dlp) |
+| `POST` | `/api/jobs/{id}/dismiss` | Remove a finished entry and its diagnostic report, keeping the media file |
 | `GET` | `/api/jobs/{id}/diagnose` | JSON report of a failed job (playlist excerpt, HTTP statuses, attempts, ffmpeg errors; tokens masked) |
 | `DELETE` | `/api/jobs/{id}` | Remove job (cancels it if still running) |
 

@@ -10,7 +10,7 @@
 
   function hasVideo() {
     try {
-      return Boolean(document.querySelector('video'));
+      return Boolean(document.querySelector('video:not([data-clip-direct-preview])'));
     } catch {
       return false;
     }

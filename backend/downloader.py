@@ -98,6 +98,7 @@ class JobSpec:
     page_url: str = ''
     clip_index: Optional[int] = None
     clip_count: Optional[int] = None
+    save_target: str = 'browser'
 
 
 @dataclass
@@ -182,6 +183,10 @@ class JobRunner:
 
     def effective_filepath(self, j: JobState) -> Optional[str]:
         """Resolve on-disk path (fixes legacy jobs that stored basename only)."""
+        if j.filepath and os.path.isabs(j.filepath):
+            # A missing file in a NAS subfolder must never resolve to a
+            # different clip of the same name in the root directory.
+            return j.filepath if os.path.isfile(j.filepath) else None
         if j.filepath and os.path.isfile(j.filepath):
             return j.filepath
         if j.filename:
@@ -195,6 +200,8 @@ class JobRunner:
         return {
             'id': j.id,
             'url': j.spec.url,
+            'page_title': j.spec.page_title,
+            'save_target': j.spec.save_target,
             'status': j.status,
             'msg': j.msg,
             'filename': j.filename,
@@ -599,17 +606,29 @@ class JobRunner:
         )
         return True, msg
 
+    def dismiss_job(self, job_id: str) -> bool:
+        """Forget a finished job without signalling its worker or deleting its output."""
+        with self._lock:
+            j = self._jobs.get(job_id)
+            if not j or j.status in ACTIVE_STATUSES:
+                return False
+            del self._jobs[job_id]
+        remove_report(self.download_dir, job_id)
+        return True
+
     def delete_job(self, job_id: str) -> bool:
         with self._lock:
-            j = self._jobs.pop(job_id, None)
-        if not j:
-            return False
+            j = self._jobs.get(job_id)
+            if not j:
+                return False
+            if j.filepath:
+                try:
+                    os.remove(j.filepath)
+                except FileNotFoundError:
+                    pass
+                # On other I/O errors leave the job in the list for a retry.
+            del self._jobs[job_id]
         j.token.cancel()
-        if j.filepath and os.path.isfile(j.filepath):
-            try:
-                os.remove(j.filepath)
-            except OSError:
-                pass
         remove_report(self.download_dir, job_id)
         return True
 
@@ -1249,7 +1268,7 @@ class _DownloadWorker:
                 return 0
             return self._fail(err or 'direct download failed')
 
-        ytdl_params['progress_hooks'] = [self._cancel_hook]
+        ytdl_params['progress_hooks'] = [self._progress_hook]
         ytdl_params['postprocessor_hooks'] = [self._pp_hook]
 
         clip_dl_error = None

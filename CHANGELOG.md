@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.4.0
+
+- Redesigned the download queue, popup, video toolbar and settings in English and German.
+- Added link entry, search, status filters and inline previews for browser-compatible clips.
+- Added a clip timeline, keyboard time adjustments, server tests and clear feedback for invalid edits.
+- Kept automatic PC downloads for both server destinations and fixed repeated messages between tabs.
+- Added a separate action to dismiss completed jobs while keeping their files on the server.
+- Improved timestamp validation and download progress. A missing file in a NAS folder can no longer resolve to a different file of the same name.
+
 ## 1.3.2 — Forensic preserve mode + merge clip toggle
 
 - **Clip encoding** (extension settings): `preserve` (default) uses HLS **stream copy** (`-c copy`, job message `ok (copy-ffmpeg)`) with segment-copy fallback (`ok (copy-segments)`). `exact` re-encodes with libx264 (`ok (ffmpeg-hls)`).

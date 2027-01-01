@@ -127,14 +127,21 @@ def _optional_positive_int(raw, field_name: str) -> int | None:
 
 
 def _job_spec_from_post(post: dict) -> JobSpec:
-    url = (post.get('url') or '').strip()
+    url = post.get('url') or ''
+    if not isinstance(url, str):
+        raise ClipParseError('url must be a string')
+    url = url.strip()
     if not url:
         raise ClipParseError('url is required')
-    if urlparse(url).scheme.lower() not in ('http', 'https'):
-        raise ClipParseError('url must be http(s)')
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.port == 0:
+            raise ValueError
+    except ValueError as exc:
+        raise ClipParseError('url must be a valid http(s) URL') from exc
     validate_job_media_url(url)
 
-    merge_clips = bool(post.get('merge_clips', False))
+    merge_clips = _as_bool(post.get('merge_clips'))
     clips_raw = post.get('clips')
     clip_ranges: list[tuple[float, float]] = []
 
@@ -149,10 +156,10 @@ def _job_spec_from_post(post: dict) -> JobSpec:
             clip_start, clip_end = clip_ranges[0]
             clip_ranges = []
     elif clip_start is not None or clip_end is not None:
-        if clip_end is not None and clip_start is not None and clip_end <= clip_start:
-            raise ClipParseError('clip_end must be greater than clip_start')
         if clip_start is None and clip_end is not None:
             clip_start = 0.0
+        if clip_end is not None and clip_end <= clip_start:
+            raise ClipParseError('clip_end must be greater than clip_start')
 
     try:
         overrides = parse_ytdl_overrides(post.get('ytdl_options_overrides'))
@@ -194,6 +201,7 @@ def _job_spec_from_post(post: dict) -> JobSpec:
         merge_clips=merge_clips and bool(clip_ranges),
         custom_name_prefix=prefix,
         folder=folder,
+        save_target='nas' if save_target == 'nas' else 'browser',
         format=fmt,
         clip_encode_mode=encode_mode,
         post_render=post_render,
@@ -216,7 +224,7 @@ async def api_create_job(request: web.Request) -> web.Response:
     try:
         spec = _job_spec_from_post(post)
         clips_raw = post.get('clips')
-        merge_clips = bool(post.get('merge_clips', False))
+        merge_clips = _as_bool(post.get('merge_clips'))
         browser_fetch = _as_bool(post.get('browser_fetch'))
         ranges = parse_clips_list(clips_raw) if clips_raw else []
         singles = []
@@ -244,7 +252,7 @@ async def api_create_job(request: web.Request) -> web.Response:
 
 
 async def api_list_jobs(_request: web.Request) -> web.Response:
-    return web.json_response({'jobs': runner.list_jobs()})
+    return web.json_response({'jobs': runner.list_jobs(), 'can_dismiss': True})
 
 
 async def api_get_job(request: web.Request) -> web.Response:
@@ -255,8 +263,21 @@ async def api_get_job(request: web.Request) -> web.Response:
 
 
 async def api_delete_job(request: web.Request) -> web.Response:
-    if not runner.delete_job(request.match_info['id']):
-        raise web.HTTPNotFound()
+    try:
+        if not runner.delete_job(request.match_info['id']):
+            raise web.HTTPNotFound()
+    except OSError:
+        return web.json_response({'error': 'could not delete file'}, status=409)
+    return web.json_response({'ok': True})
+
+
+async def api_dismiss_job(request: web.Request) -> web.Response:
+    # A separate endpoint ensures old servers can never interpret this as DELETE.
+    job_id = request.match_info['id']
+    if not runner.dismiss_job(job_id):
+        if runner.get_job(job_id) is None:
+            raise web.HTTPNotFound()
+        return web.json_response({'error': 'job is still active'}, status=409)
     return web.json_response({'ok': True})
 
 
@@ -422,6 +443,7 @@ def create_app() -> web.Application:
     app.router.add_post('/api/jobs/{id}/fail', api_job_fail)
     app.router.add_post('/api/jobs/{id}/ingest', api_job_ingest)
     app.router.add_post('/api/jobs/{id}/cancel', api_cancel_job)
+    app.router.add_post('/api/jobs/{id}/dismiss', api_dismiss_job)
     app.router.add_delete('/api/jobs/{id}', api_delete_job)
     app.router.add_get('/', serve_index)
     app.router.add_get('/index.html', serve_index)
@@ -441,7 +463,9 @@ def main():
         DOWNLOAD_DIR,
         'on' if API_TOKEN else 'off',
     )
-    web.run_app(create_app(), host=HOST, port=PORT)
+    # File downloads and the video player can authenticate via a query
+    # parameter. Omit the request line and Referer from access logs.
+    web.run_app(create_app(), host=HOST, port=PORT, access_log_format='%a %t %s %b %Tf')
 
 
 if __name__ == '__main__':

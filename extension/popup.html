@@ -8,73 +8,104 @@
 </head>
 <body>
   <header class="top">
+    <img src="icons/mark.svg" width="32" height="32" alt="" />
     <div class="brand">
       <h1>Clip-Direct</h1>
       <p id="pageUrl" class="page-host" hidden></p>
     </div>
-    <div class="header-actions">
-      <button type="button" id="btnFastServer" class="pc-pill" hidden>PC</button>
-      <button type="button" id="btnOpenUi" class="btn btn-sm btn-ghost" data-i18n-title="popup.openUiTitle">Web-UI</button>
-      <a href="#" id="optionsLink" class="icon-link" data-i18n-title="popup.optionsTitle">⚙</a>
-    </div>
+    <button type="button" id="btnFastServer" class="pc-pill" hidden>PC</button>
+    <button type="button" id="btnOpenUi" data-i18n-title="popup.openUiTitle">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 4h7v7m0-7L10 14m0-9H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-4"/></svg>
+      <span data-i18n="popup.jobs"></span>
+    </button>
+    <a href="#" id="optionsLink" class="icon-link" data-i18n-title="popup.optionsTitle" data-i18n="popup.optionsTitle" data-i18n-attr="aria-label">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M9.8 3h4.4l.6 2.4 1.5.9 2.4-.7 2.2 3.8-1.8 1.7v1.8l1.8 1.7-2.2 3.8-2.4-.7-1.5.9-.6 2.4H9.8l-.6-2.4-1.5-.9-2.4.7-2.2-3.8 1.8-1.7v-1.8L3.1 9.4l2.2-3.8 2.4.7 1.5-.9z"/>
+        <circle cx="12" cy="12" r="3.1"/>
+      </svg>
+    </a>
   </header>
 
   <p id="status" class="status" role="status" aria-live="polite" hidden></p>
 
-  <section class="card">
-    <div class="card-head">
-      <h2 data-i18n="popup.markTitle"></h2>
-      <span class="now"><span data-i18n="popup.now"></span> <strong id="nowTime">--:--</strong></span>
+  <section class="marker-panel" data-i18n="popup.markTitle" data-i18n-attr="aria-label">
+    <div class="section-head">
+      <div class="now" data-i18n-title="popup.now">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        <strong id="nowTime">--:--</strong>
+        <span id="videoDuration"></span>
+      </div>
+      <button type="button" id="btnShowBar" class="link">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 10h18M7 7h3"/></svg>
+        <span data-i18n="popup.showBar"></span>
+      </button>
+    </div>
+    <div id="timeline" class="timeline" aria-hidden="true" hidden>
+      <div class="track"><div id="clipRanges"></div><span id="pendingRange" hidden></span><i id="playhead"></i></div>
     </div>
     <div class="markers">
       <button type="button" id="btnStart" class="btn btn-mark" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3H6v18h4m0-9h9m-4-4 4 4-4 4"/></svg>
         <span data-i18n="popup.btnStart"></span>
         <kbd id="kbdStart" hidden></kbd>
       </button>
       <button type="button" id="btnEnd" class="btn btn-mark" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3h4v18h-4m0-9H5m4-4-4 4 4 4"/></svg>
         <span data-i18n="popup.btnEnd"></span>
         <kbd id="kbdEnd" hidden></kbd>
       </button>
     </div>
     <div id="pendingRow" class="pending" hidden>
-      <span class="pending-dot" aria-hidden="true"></span>
-      <span id="pending" class="pending-text"></span>
-      <button type="button" id="btnCancelPending" class="btn-link" data-i18n="popup.btnCancelPending"></button>
+      <span id="pending"></span>
+      <button type="button" id="btnCancelPending" class="link" data-i18n="popup.btnCancelPending"></button>
     </div>
     <p id="hintTop" class="tip" data-i18n="popup.hintTop" hidden></p>
-    <button type="button" id="btnShowBar" class="btn-link mark-foot" data-i18n="popup.showBar"></button>
   </section>
 
-  <section class="card">
-    <div class="card-head">
+  <section class="clip-panel">
+    <div class="section-head">
       <h2><span data-i18n="popup.clipsTitle"></span> <span id="clipCount" class="count" hidden></span></h2>
-      <button type="button" id="btnToggleAll" class="btn-link" hidden></button>
+      <button type="button" id="btnToggleAll" class="link" hidden></button>
+      <div class="clip-transfer" hidden>
+        <button type="button" id="btnCopyClips" class="icon-link" data-i18n-title="popup.clip.copyTimes" data-i18n="popup.clip.copyTimes" data-i18n-attr="aria-label">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v10a1 1 0 0 0 1 1h1"/></svg>
+        </button>
+        <button type="button" id="btnPasteClips" class="icon-link" data-i18n-title="popup.clip.pasteTimes" data-i18n="popup.clip.pasteTimes" data-i18n-attr="aria-label">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="2.5" width="8" height="5" rx="1.5"/><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2m-8 7h8m-8 4h5"/></svg>
+        </button>
+      </div>
     </div>
-    <p id="clipEmpty" class="empty" data-i18n="popup.clip.empty"></p>
+    <div id="clipEmpty" class="empty">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M10 9v6l5-3zM6 4v16m12-16v16M2 9h4m12 0h4M2 15h4m12 0h4"/></svg>
+      <p data-i18n="popup.clip.empty"></p>
+    </div>
     <ul id="clipList" class="clips"></ul>
     <p id="clipSummary" class="clip-summary" hidden></p>
-    <div class="clip-transfer">
-      <button type="button" id="btnCopyClips" class="btn btn-sm" data-i18n="popup.clip.copyTimes"></button>
-      <button type="button" id="btnPasteClips" class="btn btn-sm" data-i18n="popup.clip.pasteTimes"></button>
-    </div>
-    <p id="clipClipboardHint" class="note note-info" hidden></p>
+    <p id="clipClipboardHint" class="note" hidden></p>
     <div id="actions" class="actions" hidden>
-      <button type="button" id="btnQueueEach" class="btn btn-primary" data-i18n-title="popup.queueEachTitle" disabled></button>
-      <button type="button" id="btnQueueMerge" class="btn btn-merge" data-i18n-title="popup.queueMergeTitle" disabled></button>
+      <button type="button" id="btnQueueEach" class="btn btn-primary" data-i18n-title="popup.queueEachTitle" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5M12 3v12m-5-5 5 5 5-5"/></svg>
+        <span></span>
+      </button>
+      <button type="button" id="btnQueueMerge" class="btn btn-merge" data-i18n-title="popup.queueMergeTitle" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20v-3c0-5 7-4 7-10V3m-4 4 4-4 4 4m3 13v-3c0-5-7-4-7-10"/></svg>
+        <span></span>
+      </button>
     </div>
   </section>
 
-  <section id="streamSection" class="card" hidden>
-    <div class="card-head">
+  <section id="streamSection" hidden>
+    <div class="section-head">
       <h2><span data-i18n="popup.streamsTitle"></span> <span id="streamCount" class="count"></span></h2>
-      <button type="button" id="btnClearStreams" class="btn-link" data-i18n="popup.clearStreams" data-i18n-title="popup.clearStreamsTitle"></button>
+      <button type="button" id="btnClearStreams" class="link" data-i18n="popup.clearStreams" data-i18n-title="popup.clearStreamsTitle"></button>
     </div>
     <p class="muted-hint" data-i18n="popup.streamsHint"></p>
-    <p id="streamPasteHint" class="note note-ok" hidden></p>
+    <p id="streamPasteHint" class="note" hidden></p>
     <ul id="streamList" class="streams-list"></ul>
   </section>
-
-  <p class="footer-hint" data-i18n="popup.hintFooter"></p>
+  <template id="deleteIcon">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3m-10 0 1 13a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-13M10 10v7m4-7v7"/></svg>
+  </template>
   <script type="module" src="popup.js"></script>
 </body>
 </html>

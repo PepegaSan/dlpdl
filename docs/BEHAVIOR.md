@@ -13,7 +13,7 @@ This document records flows that were fixed during development so they are not a
 
 Sniffer: `onBeforeSendHeaders` (primary) + `onCompleted` (fallback). Do not clear stream list on every `tabs.onUpdated` navigation — that broke detection.
 
-**Merge clip list:** each clip has an **Include in merge** checkbox (default on). Unchecked clips remain in the list but are omitted from **Queue (merged)** and stream **Merge** only; **Queue (each)** still sends all clips.
+**Clip selection:** checked clips are included in both separate and merged submissions. Unchecked clips stay in the list. The popup shows the combined duration of selected clips. Use Up/Down in a time field to adjust by one second or hold Shift for ten seconds. Enter commits the edit and Escape restores the saved time.
 
 Branding: UI strings and DOM ids use `clip-direct-*`, not `metube-*`. Reload hint says **Clip-Direct Extension**.
 
@@ -71,9 +71,10 @@ Docker dev: `deploy/docker-compose.yml` mounts `../backend` into the container s
 
 ## Web UI (`ui/app.js`)
 
-- Auto-save: claim job id in `localStorage` **before** fetch; `navigator.locks` so only one tab auto-downloads; skip when `document.hidden`.
-- Manual **Auf PC speichern** always works.
-- Keep a **single** tab on `http://localhost:8090/` when using auto-save.
+- The server folder and the PC download are independent. Every downloadable job, including `save_target=nas`, is eligible for auto-save. Claim the id in `localStorage` before starting the download and use `navigator.locks` where available. Hidden tabs wait until visible. Search and filters never limit auto-save.
+- Manual **Save** stays available. A browser can block multiple automatic downloads or require confirmation.
+- Each tab sends one acknowledgement per greeting. Closing a tab clears the warning in its peers.
+- A finished job can be dismissed without deleting its media via `POST /api/jobs/{id}/dismiss` when the list response advertises `can_dismiss`. Deleting the server file requires a separate explicit choice. Legacy backends show a deletion warning instead.
 - Jobs sorted by `created_at` (ids are random). Running jobs get **Cancel** (`POST /api/jobs/{id}/cancel`).
 - Failed jobs with a report get **Diagnose** (downloads `GET /api/jobs/{id}/diagnose`).
 - With `CLIP_DIRECT_TOKEN` set, a 401 prompts once for the token (stored in `localStorage`, sent as header and `?token=` on file links).

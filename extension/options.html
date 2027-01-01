@@ -2,80 +2,175 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>Clip-Direct – Settings</title>
-  <style>
-    body { font: 14px system-ui, sans-serif; max-width: 520px; margin: 24px auto; padding: 0 16px; }
-    label { display: block; margin-top: 12px; font-weight: 600; }
-    input, select { width: 100%; margin-top: 4px; padding: 8px; box-sizing: border-box; }
-    button { margin-top: 20px; padding: 10px 16px; }
-    .saved { color: green; margin-left: 8px; }
-    p.note { color: #555; font-size: 13px; }
-  </style>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title data-i18n="options.pageTitle">Clip-Direct · Settings</title>
+  <link rel="icon" href="icons/mark.svg" />
+  <link rel="stylesheet" href="options.css" />
 </head>
 <body>
-  <h1 data-i18n="options.title"></h1>
-  <p class="note" data-i18n="options.noteDefault"></p>
-  <label data-i18n="options.language"></label>
-  <select id="uiLocale">
-    <option value="en" data-i18n="options.lang.en"></option>
-    <option value="de" data-i18n="options.lang.de"></option>
-  </select>
-  <label data-i18n="options.serverUrl"></label>
-  <input type="url" id="clipDirectBaseUrl" placeholder="http://192.168.178.27:8090/" />
-  <p class="note" data-i18n="options.serverNote"></p>
-  <label data-i18n="options.apiToken"></label>
-  <input type="password" id="apiToken" autocomplete="off" />
-  <p class="note" data-i18n="options.apiTokenNote"></p>
-  <label data-i18n="options.fastServerUrl"></label>
-  <input type="url" id="fastServerUrl" placeholder="http://localhost:8090/" />
-  <label data-i18n="options.fastServerEnabled"></label>
-  <select id="fastServerEnabled">
-    <option value="false" data-i18n="options.fastServerOff"></option>
-    <option value="true" data-i18n="options.fastServerOn"></option>
-  </select>
-  <p class="note" data-i18n="options.fastServerNote"></p>
-  <button type="button" id="testFastServer" style="margin-top:4px" data-i18n="options.fastServerTest"></button>
-  <span id="fastServerResult" class="note"></span>
-  <label data-i18n="options.saveTarget"></label>
-  <select id="saveTarget">
-    <option value="browser" data-i18n="options.saveBrowser"></option>
-    <option value="nas" data-i18n="options.saveNas"></option>
-  </select>
-  <label data-i18n="options.nasFolder"></label>
-  <input type="text" id="folder" placeholder="" />
-  <label data-i18n="options.downloadType"></label>
-  <select id="downloadType">
-    <option value="video" data-i18n="options.typeVideo"></option>
-    <option value="audio" data-i18n="options.typeAudio"></option>
-  </select>
-  <label data-i18n="options.format"></label>
-  <input type="text" id="format" value="any" />
-  <label data-i18n="options.clipEncodeMode"></label>
-  <select id="clipEncodeMode">
-    <option value="preserve" data-i18n="options.clipEncodePreserve"></option>
-    <option value="exact" data-i18n="options.clipEncodeExact"></option>
-  </select>
-  <p class="note" data-i18n="options.clipEncodeNote"></p>
-  <label data-i18n="options.postRender"></label>
-  <select id="postRender">
-    <option value="false" data-i18n="options.postRenderOff"></option>
-    <option value="true" data-i18n="options.postRenderOn"></option>
-  </select>
-  <p class="note" data-i18n="options.postRenderNote"></p>
-  <label data-i18n="options.openUiAfterQueue"></label>
-  <select id="openUiAfterQueue">
-    <option value="false" data-i18n="options.openUiNo"></option>
-    <option value="true" data-i18n="options.openUiYes"></option>
-  </select>
-  <label data-i18n="options.keepPlayback"></label>
-  <select id="keepPlayback">
-    <option value="true" data-i18n="options.keepPlaybackOn"></option>
-    <option value="false" data-i18n="options.keepPlaybackOff"></option>
-  </select>
-  <p class="note" data-i18n="options.keepPlaybackNote"></p>
-  <p class="note" data-i18n="options.shortcutsNote"></p>
-  <button type="button" id="save" data-i18n="options.save"></button><span id="saved" class="saved" hidden data-i18n="options.saved"></span>
-  <button type="button" id="openUi" style="margin-left:8px" data-i18n="options.openWebUi"></button>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-test" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></symbol>
+    <symbol id="i-open" viewBox="0 0 24 24"><path d="M14 4h6v6m0-6L10 14m0-9H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-4"/></symbol>
+  </svg>
+  <form id="settings" novalidate>
+    <header>
+      <div class="wrap header-inner">
+        <div class="brand">
+          <img src="icons/mark.svg" width="32" height="32" alt="" />
+          Clip-Direct
+          <h1 data-i18n="options.title"></h1>
+        </div>
+        <div class="toolbar">
+          <label class="locale">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
+            <select id="uiLocale" data-i18n="options.language" data-i18n-attr="aria-label" disabled>
+              <option value="en" data-i18n="options.lang.en"></option>
+              <option value="de" data-i18n="options.lang.de"></option>
+            </select>
+          </label>
+          <button type="button" id="openUi" disabled>
+            <span data-i18n="options.openWebUi"></span>
+            <svg aria-hidden="true"><use href="#i-open"/></svg>
+          </button>
+          <button type="submit" id="save" class="primary" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12.5 9 18 20 6"/></svg>
+            <span data-i18n="options.save"></span>
+          </button>
+        </div>
+        <p id="saved" role="status" hidden></p>
+      </div>
+    </header>
+
+    <main class="wrap">
+      <fieldset id="controls" disabled>
+        <section>
+          <h2>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M6.5 6.5h.5m-.5 11h.5"/></svg>
+            <span data-i18n="options.connection"></span>
+          </h2>
+          <div class="field">
+            <label for="clipDirectBaseUrl" data-i18n="options.serverUrl"></label>
+            <div class="inline">
+              <input type="url" id="clipDirectBaseUrl" placeholder="http://localhost:8090/" required spellcheck="false" aria-describedby="serverResult" />
+              <button type="button" id="testServer" data-i18n="options.testMain" data-i18n-attr="aria-label">
+                <svg aria-hidden="true"><use href="#i-test"/></svg>
+                <span data-i18n="options.test"></span>
+              </button>
+            </div>
+            <p id="serverResult" role="status"></p>
+          </div>
+          <div class="field">
+            <label for="apiToken" data-i18n="options.apiToken"></label>
+            <input type="password" id="apiToken" autocomplete="off" aria-describedby="tokenNote" />
+            <p id="tokenNote" data-i18n="options.apiTokenNote"></p>
+          </div>
+          <div class="divider">
+            <label class="toggle">
+              <span data-i18n="options.fastServerEnabled"></span>
+              <input type="checkbox" role="switch" id="fastServerEnabled" aria-describedby="pcNote" />
+            </label>
+            <p id="pcNote" data-i18n="options.fastServerNote"></p>
+          </div>
+          <div class="field">
+            <label for="fastServerUrl" data-i18n="options.fastServerUrl"></label>
+            <div class="inline">
+              <input type="url" id="fastServerUrl" placeholder="http://localhost:8090/" spellcheck="false" aria-describedby="fastServerResult" />
+              <button type="button" id="testFastServer" data-i18n="options.fastServerTest" data-i18n-attr="aria-label">
+                <svg aria-hidden="true"><use href="#i-test"/></svg>
+                <span data-i18n="options.test"></span>
+              </button>
+            </div>
+            <p id="fastServerResult" role="status"></p>
+          </div>
+          <details>
+            <summary data-i18n="options.pcSetupTitle"></summary>
+            <p data-i18n="options.pcSetup"></p>
+          </details>
+        </section>
+
+        <section>
+          <h2>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+            <span data-i18n="options.export"></span>
+          </h2>
+          <div class="field">
+            <label for="saveTarget" data-i18n="options.saveTarget"></label>
+            <select id="saveTarget" aria-describedby="saveTargetNote">
+              <option value="browser" data-i18n="options.saveBrowser"></option>
+              <option value="nas" data-i18n="options.saveNas"></option>
+            </select>
+            <p id="saveTargetNote" data-i18n="options.saveTargetNote"></p>
+          </div>
+          <div id="folderField" class="field" hidden>
+            <label for="folder" data-i18n="options.nasFolder"></label>
+            <input type="text" id="folder" placeholder="Clips/Highlights" aria-describedby="folderResult" />
+            <p id="folderResult" role="status"></p>
+          </div>
+          <div class="pair">
+            <div class="field">
+              <label for="downloadType" data-i18n="options.downloadType"></label>
+              <select id="downloadType">
+                <option value="video" data-i18n="options.typeVideo"></option>
+                <option value="audio" data-i18n="options.typeAudio"></option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="format" data-i18n="options.format"></label>
+              <input type="text" id="format" placeholder="any" spellcheck="false" />
+              <input type="text" id="audioFormat" aria-label="Audio" value="bestaudio/best" disabled hidden />
+            </div>
+          </div>
+          <div class="field">
+            <label for="clipEncodeMode" data-i18n="options.clipEncodeMode"></label>
+            <select id="clipEncodeMode" aria-describedby="encodeNote">
+              <option value="preserve" data-i18n="options.clipEncodePreserve"></option>
+              <option value="exact" data-i18n="options.clipEncodeExact"></option>
+            </select>
+            <p id="encodeNote"></p>
+          </div>
+          <div class="divider">
+            <label class="toggle">
+              <span data-i18n="options.postRender"></span>
+              <input type="checkbox" role="switch" id="postRender" aria-describedby="postRenderNote" />
+            </label>
+            <p id="postRenderNote" data-i18n="options.postRenderNote"></p>
+          </div>
+        </section>
+
+        <section class="browser">
+          <h2>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M2 9h20M6 6.5h.25m2.5 0H9"/></svg>
+            <span data-i18n="options.browser"></span>
+          </h2>
+          <div class="pair">
+            <div>
+              <label class="toggle">
+                <span data-i18n="options.openUiAfterQueue"></span>
+                <input type="checkbox" role="switch" id="openUiAfterQueue" aria-describedby="openUiNote" />
+              </label>
+              <p id="openUiNote" data-i18n="options.openUiNote"></p>
+            </div>
+            <div>
+              <label class="toggle">
+                <span data-i18n="options.keepPlayback"></span>
+                <input type="checkbox" role="switch" id="keepPlayback" aria-describedby="playbackNote" />
+              </label>
+              <p id="playbackNote" data-i18n="options.keepPlaybackNote"></p>
+            </div>
+          </div>
+          <div class="shortcuts divider">
+            <strong data-i18n="options.shortcuts"></strong>
+            <span><span data-i18n="options.start"></span> <kbd id="startKey"></kbd></span>
+            <span><span data-i18n="options.end"></span> <kbd id="endKey"></kbd></span>
+            <button type="button" id="shortcutSettings">
+              <span data-i18n="options.editShortcuts"></span>
+              <svg aria-hidden="true"><use href="#i-open"/></svg>
+            </button>
+          </div>
+        </section>
+      </fieldset>
+    </main>
+  </form>
   <script type="module" src="options.js"></script>
 </body>
 </html>

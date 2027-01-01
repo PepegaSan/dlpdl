@@ -1,27 +1,196 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
   <title>Clip-Direct</title>
-  <link rel="stylesheet" href="/style.css" />
+  <link rel="stylesheet" href="/style.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='11' fill='%2355e4bd'/%3E%3Cpath d='M14 10H9v20h5m12-20h5v20h-5' fill='none' stroke='%230d181b' stroke-width='3'/%3E%3Cpath d='M16 13v14l11-7z' fill='%230d181b'/%3E%3C/svg%3E">
 </head>
 <body>
+  <svg class="sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></symbol>
+    <symbol id="chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="magnify" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="reload" viewBox="0 0 24 24"><path d="M20 5v5h-5M4 19v-5h5m11-4a8.3 8.3 0 0 0-14-4M4 14a8.3 8.3 0 0 0 14 4"/></symbol>
+    <symbol id="save" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 1 1 1h14q1 0 1-1v-4"/></symbol>
+    <symbol id="trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3m-10 0 1.2 14q.1 1 1 1h9.6q.9 0 1-1L19 6M10 10v7m4-7v7"/></symbol>
+    <symbol id="report" viewBox="0 0 24 24"><path d="M13 3H6q-1 0-1 1v16q0 1 1 1h12q1 0 1-1V9l-6-6v6h6M9 13h6m-6 4h4"/></symbol>
+    <symbol id="movie" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m10 9 5 3-5 3z"/></symbol>
+    <symbol id="scissors" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.2 8.2 20 20M8.2 15.8 20 4"/></symbol>
+    <symbol id="layers" viewBox="0 0 24 24"><path d="m2 8 10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="M7 4v16l13-8z" fill="currentColor"/></symbol>
+    <symbol id="done" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="warning" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5m0 3v.1"/></symbol>
+    <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="stop" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><rect x="9.5" y="9.5" width="5" height="5" rx=".5" fill="currentColor"/></symbol>
+  </svg>
+
   <header>
-    <h1>Clip-Direct</h1>
-    <p class="sub" data-i18n="ui.subtitle"></p>
-    <p id="tabWarn" class="tab-warn" hidden data-i18n="ui.tabWarn"></p>
-    <p id="apiError" class="api-error" hidden></p>
-    <div class="lang-row">
-      <label for="uiLocaleSelect" data-i18n="ui.language"></label>
-      <select id="uiLocaleSelect" aria-label="Language">
-        <option value="en" data-i18n="ui.lang.en"></option>
-        <option value="de" data-i18n="ui.lang.de"></option>
-      </select>
+    <div class="wrap top">
+      <div class="brand">
+        <svg width="35" height="35" viewBox="0 0 40 40" aria-hidden="true">
+          <rect x="1" y="1" width="38" height="38" rx="11" fill="#55e4bd"/>
+          <path d="M14 10H9v20h5m12-20h5v20h-5" fill="none" stroke="#0d181b" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M16 14.8q0-1.6 1.4-.8l8.4 5.1q1.4.9 0 1.8L17.4 26q-1.4.8-1.4-.8z" fill="#0d181b"/>
+        </svg>
+        Clip-Direct
+      </div>
+      <div class="server" id="server" role="status"></div>
+      <label class="locale">
+        <svg class="icon" aria-hidden="true"><use href="#globe"/></svg>
+        <span class="sr" data-i18n="language"></span>
+        <select id="uiLocaleSelect"><option value="de">Deutsch</option><option value="en">English</option></select>
+        <svg class="icon arrow" aria-hidden="true"><use href="#chevron"/></svg>
+      </label>
     </div>
   </header>
-  <main id="jobs"></main>
-  <p id="empty" class="empty" data-i18n="ui.empty"></p>
-  <script type="module" src="/app.js?v=18"></script>
+
+  <main class="wrap">
+    <div class="heading">
+      <h1>Downloads</h1>
+      <label class="auto">
+        <input type="checkbox" role="switch" id="autoSave" aria-describedby="hint">
+        <span data-i18n="autoSave"></span>
+        <span id="hint" role="tooltip" data-i18n="autoHint"></span>
+      </label>
+      <button id="newJob" class="primary" disabled>
+        <svg class="icon" aria-hidden="true"><use href="#plus"/></svg><span data-i18n="add"></span>
+      </button>
+    </div>
+    <div id="tabWarn" class="notice" role="status" hidden data-i18n="tabs"></div>
+    <div id="apiError" class="notice error" role="alert" hidden>
+      <span></span><button id="reconnect"></button>
+    </div>
+    <div id="actionError" class="notice error" role="alert" hidden>
+      <span></span><button class="square" data-label="close"><svg class="icon"><use href="#close"/></svg></button>
+    </div>
+    <div class="toolbar">
+      <div id="filters" role="group" data-label="filter"></div>
+      <div class="tools">
+        <label class="search">
+          <svg class="icon" aria-hidden="true"><use href="#magnify"/></svg>
+          <input id="query" type="search" data-label="search" data-i18n="search" data-i18n-attr="placeholder" autocomplete="off">
+        </label>
+        <button id="refresh" class="square" data-label="refresh"><svg class="icon"><use href="#reload"/></svg></button>
+      </div>
+    </div>
+    <section class="panel" data-label="queue">
+      <div id="columns" class="grid" aria-hidden="true" hidden>
+        <span data-i18n="file"></span><span data-i18n="status"></span>
+        <span data-i18n="created"></span><span data-i18n="actions"></span>
+      </div>
+      <div id="jobs"></div>
+      <div id="empty" class="empty" hidden>
+        <svg class="illustration" viewBox="0 0 240 136" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="frame" x2="0.9" y2="1"><stop stop-color="#293b48"/><stop offset="1" stop-color="#19232e"/></linearGradient>
+            <linearGradient id="sky" x2="0.3" y2="1"><stop stop-color="#394859"/><stop offset="1" stop-color="#1b303a"/></linearGradient>
+            <linearGradient id="strip"><stop stop-color="#55e4bd"/><stop offset="1" stop-color="#40b8ac"/></linearGradient>
+          </defs>
+          <g stroke="#475766" stroke-linecap="round">
+            <path d="M18 48h8m-4-4v8m192 10h8m-4-4v8M40 95h5m-2.5-2.5v5M195 21h6m-3-3v6"/>
+            <rect x="55" y="18" width="132" height="91" rx="10" transform="rotate(-8 121 63)" fill="#1e2935"/>
+            <rect x="54" y="20" width="132" height="94" rx="10" fill="url(#frame)" stroke="#57707b"/>
+          </g>
+          <rect x="62" y="28" width="116" height="62" rx="5" fill="url(#sky)"/>
+          <circle cx="152" cy="44" r="8" fill="#96adc1" opacity=".65"/>
+          <path d="M62 76 90 49l32 30 18-15 17 10 21-14v25q0 5-5 5H67q-5 0-5-5z" fill="#486574"/>
+          <path d="m62 78 21-11 34 15 31-11 30 10v4q0 5-5 5H67q-5 0-5-5z" fill="#2b4853"/>
+          <circle cx="120" cy="59" r="18" fill="#12242d" opacity=".85"/>
+          <path d="M115 51q0-1 1-.5l13 8q1 .5 0 1l-13 8q-1 .5-1-.5z" fill="#73efcc"/>
+          <rect x="38" y="95" width="164" height="25" rx="5" fill="#121c26" stroke="#465b69"/>
+          <path d="M45 101h31v13H45zm118 0h32v13h-32z" fill="#354453"/>
+          <rect x="80" y="99" width="79" height="17" rx="3" fill="url(#strip)"/>
+          <path d="M85 104v7m69-7v7" stroke="#143d3a" stroke-width="2" stroke-linecap="round"/>
+          <path d="M128 94h10l-5 6z" fill="#fafcfc"/><path d="M133 98v27" stroke="#fafcfc" stroke-width="1.5"/>
+        </svg>
+        <h2 data-i18n="empty"></h2>
+        <p data-i18n="emptyHint"></p>
+        <div class="shortcuts">
+          <span><kbd>Alt</kbd><kbd>Shift</kbd><kbd>S</kbd> <span data-i18n="start"></span></span>
+          <span><kbd>Alt</kbd><kbd>Shift</kbd><kbd>E</kbd> <span data-i18n="end"></span></span>
+        </div>
+      </div>
+      <div id="noMatch" class="empty" hidden>
+        <svg class="icon"><use href="#magnify"/></svg>
+        <h2 data-i18n="noMatch"></h2><button id="reset" data-i18n="reset"></button>
+      </div>
+      <p class="placeholder" id="loading" data-i18n="loading"></p>
+    </section>
+  </main>
+
+  <template id="row">
+    <article>
+      <div class="grid summary">
+        <div class="item">
+          <button class="tile" data-action="preview"><svg class="icon"><use/></svg></button>
+          <button class="info" data-action="toggle" aria-expanded="false">
+            <span class="name"></span><span class="meta"></span>
+          </button>
+        </div>
+        <div class="state">
+          <span class="label"><svg class="icon"><use/></svg><span></span><strong></strong></span>
+          <progress max="1"></progress>
+        </div>
+        <time></time>
+        <div class="actions">
+          <button class="save" data-action="download"><svg class="icon"><use href="#save"/></svg><span data-i18n="save"></span></button>
+          <button data-action="cancel"><svg class="icon"><use href="#stop"/></svg><span data-i18n="cancel"></span></button>
+          <a class="button" data-action="diagnose"><svg class="icon"><use href="#report"/></svg><span data-i18n="diagnose"></span></a>
+          <button class="square delete" data-action="remove" data-label="remove"><svg class="icon"><use href="#trash"/></svg></button>
+          <button class="square expand" data-action="toggle" data-label="details" aria-expanded="false"><svg class="icon"><use href="#chevron"/></svg></button>
+        </div>
+      </div>
+      <div class="detail" hidden><div class="facts"></div><p></p></div>
+    </article>
+  </template>
+
+  <dialog id="addDialog" aria-labelledby="addTitle">
+    <form id="addForm">
+      <h2 id="addTitle" data-i18n="add"></h2>
+      <label><span data-i18n="url"></span><input id="url" required type="url" placeholder="https://…" autocomplete="off" autofocus></label>
+      <label><span data-i18n="name"></span><input id="name" maxlength="60" data-i18n="optional" data-i18n-attr="placeholder"></label>
+      <div class="range">
+        <label><span data-i18n="start"></span><input id="start" placeholder="0:00" spellcheck="false"></label>
+        <label><span data-i18n="end"></span><input id="end" data-i18n="untilEnd" data-i18n-attr="placeholder" spellcheck="false"></label>
+      </div>
+      <p class="note" data-i18n="rangeHint"></p>
+      <label id="modeRow" hidden><span data-i18n="mode"></span>
+        <select id="mode"><option value="preserve" data-i18n="preserve"></option><option value="exact" data-i18n="exact"></option></select>
+      </label>
+      <p id="addError" class="error" role="alert" hidden></p>
+      <div class="buttons"><button type="button" data-close data-i18n="back"></button><button class="primary" data-i18n="submit"></button></div>
+    </form>
+  </dialog>
+  <dialog id="removeDialog" aria-labelledby="removeTitle">
+    <form id="removeForm">
+      <h2 id="removeTitle" data-i18n="removeTitle"></h2>
+      <p id="removeName"></p>
+      <label id="deleteChoice"><input type="checkbox" id="deleteFile"><span data-i18n="deleteFile"></span></label>
+      <p id="removeHint" class="note"></p>
+      <div class="buttons"><button type="button" data-close data-i18n="back" autofocus></button><button id="confirmRemove"></button></div>
+    </form>
+  </dialog>
+  <dialog id="previewDialog" aria-labelledby="previewTitle">
+    <div class="preview-head">
+      <h2 id="previewTitle"></h2>
+      <button class="square" data-close data-label="close"><svg class="icon"><use href="#close"/></svg></button>
+    </div>
+    <video id="video" data-clip-direct-preview controls playsinline></video>
+    <p class="note" id="videoError" data-i18n="previewError" hidden></p>
+  </dialog>
+  <dialog id="tokenDialog" aria-labelledby="tokenTitle">
+    <form id="tokenForm">
+      <h2 id="tokenTitle" data-i18n="tokenTitle"></h2>
+      <label>API-Token<input id="token" type="password" autocomplete="off" required autofocus></label>
+      <p class="note" data-i18n="tokenHint"></p>
+      <div class="buttons"><button type="button" data-close data-i18n="back"></button><button class="primary" data-i18n="connect"></button></div>
+    </form>
+  </dialog>
+  <script type="module" src="/app.js?v=19"></script>
 </body>
 </html>

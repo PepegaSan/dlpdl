@@ -1,446 +1,600 @@
-import { applyUiI18n, getUiLocale, initUiI18n, t } from './i18n.js';
+import { applyUiI18n, initUiI18n, t } from './i18n.js';
 
-const AUTO_DOWNLOAD_KEY = 'clipDirectAutoDownload';
-const AUTO_CLAIMED_KEY = 'clipDirectAutoClaimed';
+const $ = (selector, root = document) => root.querySelector(selector);
+const AUTO_KEY = 'clipDirectAutoDownload';
+const CLAIMED_KEY = 'clipDirectAutoClaimed';
+const TOKEN_KEY = 'clipDirectToken';
+const filters = ['all', 'active', 'ready', 'error', 'cancelled'];
+const statusIcons = {
+  pending: 'clock', running: 'save', ready: 'done',
+  error: 'warning', missing: 'warning', cancelled: 'stop',
+};
 
-function autoDownloadEnabled() {
-  return localStorage.getItem(AUTO_DOWNLOAD_KEY) !== 'false';
+let jobs = [];
+let canDismiss = false;
+let loaded = false;
+let filter = 'all';
+let connection = 'connecting';
+let authRequired = false;
+let autoPrompted = false;
+let removal = null;
+const rows = new Map();
+const busy = new Set();
+
+function errorMessage(err) {
+  if (err.status === 401) return t('tokenRequired');
+  return err.status ? t('actionFailed', { code: err.status }) : t('apiError');
 }
 
-function setAutoDownload(on) {
-  localStorage.setItem(AUTO_DOWNLOAD_KEY, on ? 'true' : 'false');
+function showError(message) {
+  $('#actionError span').textContent = message;
+  $('#actionError').hidden = false;
 }
 
-function loadIdSet(key) {
+function jobPath(id) {
+  return '/api/jobs/' + encodeURIComponent(id);
+}
+
+function fileUrl(id, resource = 'file') {
+  const url = new URL(jobPath(id) + '/' + resource, location.origin);
+  const token = localStorage.getItem(TOKEN_KEY);
+  if (token) url.searchParams.set('token', token);
+  return url.href;
+}
+
+async function api(path, method = 'GET', body = null) {
+  const headers = new Headers();
+  const token = localStorage.getItem(TOKEN_KEY);
+  if (token) headers.set('X-Clip-Direct-Token', token);
+  if (body) headers.set('Content-Type', 'application/json');
+  const res = await fetch(path, {
+    method, headers, cache: 'no-store', body: body && JSON.stringify(body),
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!res.ok) throw Object.assign(new Error(res.statusText), { status: res.status });
+  return res.json();
+}
+
+function autoEnabled() {
+  return localStorage.getItem(AUTO_KEY) !== 'false';
+}
+
+function claimedJobs() {
   try {
-    return new Set(JSON.parse(localStorage.getItem(key) || '[]'));
+    return new Set(JSON.parse(localStorage.getItem(CLAIMED_KEY) || '[]'));
   } catch {
     return new Set();
   }
 }
 
-function saveIdSet(key, set) {
-  localStorage.setItem(key, JSON.stringify([...set]));
+function setClaim(id, on) {
+  const ids = claimedJobs();
+  if (on) ids.add(id);
+  else ids.delete(id);
+  localStorage.setItem(CLAIMED_KEY, JSON.stringify([...ids]));
 }
 
-function tryClaimAutoDownload(jobId) {
-  const claimed = loadIdSet(AUTO_CLAIMED_KEY);
-  if (claimed.has(jobId)) return false;
-  claimed.add(jobId);
-  saveIdSet(AUTO_CLAIMED_KEY, claimed);
-  return true;
+function filename(job) {
+  const name = (job.filename || '').split(/[\\/]/).pop();
+  return name.startsWith(job.id + '_') ? name.slice(job.id.length + 1) : name;
 }
 
-const inFlightDownloads = new Set();
-let refreshInFlight = false;
-
-function showApiError(err) {
-  const el = document.getElementById('apiError');
-  if (!el) return;
-  const msg = err?.message || String(err || '');
-  el.textContent = t('ui.apiError', { error: msg });
-  el.hidden = false;
-}
-
-function hideApiError() {
-  const el = document.getElementById('apiError');
-  if (el) el.hidden = true;
-}
-
-const TOKEN_KEY = 'clipDirectToken';
-const TOKEN_HEADER = 'X-Clip-Direct-Token';
-let tokenPromptOpen = false;
-let tokenPromptDismissed = false;
-
-function apiToken() {
-  return localStorage.getItem(TOKEN_KEY) || '';
-}
-
-/** Ask for the server's CLIP_DIRECT_TOKEN; returns true when one was entered. */
-function promptForToken() {
-  if (tokenPromptOpen || tokenPromptDismissed) return false;
-  tokenPromptOpen = true;
+function host(job) {
   try {
-    const entered = window.prompt(t('ui.tokenPrompt'), '');
-    if (entered == null || !entered.trim()) {
-      tokenPromptDismissed = true;
-      return false;
-    }
-    localStorage.setItem(TOKEN_KEY, entered.trim());
-    return true;
+    return new URL(job.url).hostname.replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+}
+
+function title(job) {
+  if (filename(job)) return filename(job);
+  if (job.page_title && job.page_title !== 'clip') return job.page_title;
+  return host(job) || t('untitled');
+}
+
+function downloadable(job) {
+  return job.status === 'ready' && job.downloadable === true;
+}
+
+// The destination on the server (including a NAS subfolder) is independent
+// of saving to the PC. Never buffer a potentially large file in JS.
+function download(job) {
+  const link = document.createElement('a');
+  link.href = fileUrl(job.id) + (localStorage.getItem(TOKEN_KEY) ? '&' : '?') + 't=' + Date.now();
+  link.download = filename(job) || 'clip.mp4';
+  link.rel = 'noopener';
+  document.body.append(link);
+  try {
+    link.click();
   } finally {
-    tokenPromptOpen = false;
+    link.remove();
   }
 }
 
-async function api(path, init = {}, retried = false) {
-  const headers = new Headers(init.headers || {});
-  const token = apiToken();
-  if (token) headers.set(TOKEN_HEADER, token);
-  const res = await fetch(path, { cache: 'no-store', ...init, headers });
-  if (res.status === 401 && !retried && promptForToken()) {
-    return api(path, init, true);
-  }
-  return res;
-}
-
-async function fetchJobs() {
-  const res = await api('/api/jobs');
-  if (!res.ok) {
-    throw new Error(res.status === 401 ? t('ui.tokenRequired') : `HTTP ${res.status}`);
-  }
-  const data = await res.json();
-  return Array.isArray(data.jobs) ? data.jobs : [];
-}
-
-function fileUrl(id, resource = 'file') {
-  const base = `/api/jobs/${encodeURIComponent(id)}/${resource}`;
-  const token = apiToken();
-  return token ? `${base}?token=${encodeURIComponent(token)}` : base;
-}
-
-function basename(path) {
-  if (!path) return '';
-  const parts = String(path).replace(/\\/g, '/').split('/');
-  return parts[parts.length - 1] || '';
-}
-
-function parseContentDispositionFilename(header) {
-  if (!header) return '';
-  const star = header.match(/filename\*=UTF-8''([^;\s]+)/i);
-  if (star) {
+let autoTimer;
+async function saveReady() {
+  clearTimeout(autoTimer);
+  if (!autoEnabled() || document.hidden || connection !== 'online') return;
+  const run = () => {
+    if (!autoEnabled() || document.hidden) return;
+    const ids = claimedJobs();
+    const pending = jobs.filter(j => downloadable(j) && !ids.has(j.id));
+    if (!pending.length) return;
+    const job = pending[0];
+    setClaim(job.id, true);
     try {
-      return decodeURIComponent(star[1].trim());
+      download(job);
     } catch {
-      /* ignore */
+      setClaim(job.id, false);
+      showError(t('downloadFailed'));
+      return;
     }
-  }
-  const quoted = header.match(/filename="([^"]+)"/i);
-  if (quoted) return quoted[1].trim();
-  const plain = header.match(/filename=([^;\s]+)/i);
-  return plain ? plain[1].trim().replace(/^"|"$/g, '') : '';
-}
-
-/** Drop legacy `{jobId}_` prefix from older UI versions. */
-function stripJobIdPrefix(name, jobId) {
-  const base = basename(name) || 'clip.mp4';
-  if (!jobId) return base;
-  const prefix = `${jobId}_`;
-  return base.startsWith(prefix) ? base.slice(prefix.length) : base;
-}
-
-function downloadFilename(job, contentDisposition = '') {
-  const fromHeader = parseContentDispositionFilename(contentDisposition);
-  const fromJob = basename(job?.filename);
-  const raw = fromHeader || fromJob || 'clip.mp4';
-  return stripJobIdPrefix(raw, job?.id);
-}
-
-function triggerPcDownload(job) {
-  const id = job?.id;
-  if (!id || inFlightDownloads.has(id)) return Promise.resolve(false);
-  if (job.downloadable !== true) return Promise.resolve(false);
-
-  inFlightDownloads.add(id);
-  const name = downloadFilename(job);
-  const base = fileUrl(id);
-  const url = `${base}${base.includes('?') ? '&' : '?'}t=${Date.now()}`;
-
-  try {
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = name;
-    a.rel = 'noopener';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => inFlightDownloads.delete(id), 1500);
-    return Promise.resolve(true);
-  } catch (err) {
-    console.error('Clip-Direct download failed', id, err);
-    inFlightDownloads.delete(id);
-    return Promise.resolve(false);
-  }
-}
-
-function showDownloadError(_job, err) {
-  const el = document.getElementById('apiError');
-  if (!el) return;
-  const code = err?.message || String(err || '');
-  el.textContent = t('ui.downloadFailed', { code });
-  el.hidden = false;
-}
-
-async function autoDownloadReadyJobs(jobs) {
-  if (!autoDownloadEnabled() || document.hidden) return;
-
-  const pending = jobs.filter(
-    (j) => j.status === 'ready' && !loadIdSet(AUTO_CLAIMED_KEY).has(j.id),
-  );
-  if (!pending.length) return;
-
-  const run = async () => {
-    for (const job of pending) {
-      if (!tryClaimAutoDownload(job.id)) continue;
-      const ok = await triggerPcDownload(job);
-      if (!ok) {
-        const claimed = loadIdSet(AUTO_CLAIMED_KEY);
-        claimed.delete(job.id);
-        saveIdSet(AUTO_CLAIMED_KEY, claimed);
-      }
-    }
+    // Avoid firing multiple browser downloads in the same event.
+    if (pending.length > 1) autoTimer = setTimeout(saveReady, 1200);
   };
-
   if (navigator.locks?.request) {
-    await navigator.locks.request('clip-direct-autodownload', { ifAvailable: true }, async (lock) => {
-      if (lock) await run();
-    });
+    await navigator.locks.request('clip-direct-autodownload', run);
   } else {
-    await run();
+    run();
   }
 }
 
-function jobErrorText(job) {
-  const parts = [job.error, job.msg]
-    .filter(Boolean)
-    .map((s) => String(s).trim());
-  const unique = [...new Set(parts)];
-  const detail = unique.join(' — ');
-  if (!detail || /^error$/i.test(detail)) return t('ui.status.errorUnknown');
-  return detail;
+function clock(s) {
+  if (s == null) return t('untilEnd');
+  const ms = Math.round(s * 1000);
+  const sec = Math.floor(ms / 1000);
+  const hh = Math.floor(sec / 3600);
+  const mm = String(Math.floor(sec / 60) % 60).padStart(2, '0');
+  const ss = String(sec % 60).padStart(2, '0');
+  const fraction = ms % 1000 ? '.' + String(ms % 1000).padStart(3, '0').replace(/0+$/, '') : '';
+  return (hh ? hh + ':' : '') + mm + ':' + ss + fraction;
 }
 
-function statusLabelFor(job) {
-  if (job.status === 'error') return jobErrorText(job);
-  if (job.status === 'running' || job.status === 'pending') {
-    const detail = (job.msg || '').trim();
-    if (detail) return detail;
-    return t('ui.status.running');
+function span(start, end) {
+  return t('range', { start: clock(start || 0), end: clock(end) });
+}
+
+function clipLabel(job) {
+  if (job.clip_ranges?.length) return t('parts', { n: job.clip_ranges.length });
+  if (job.clip_start != null || job.clip_end != null) return span(job.clip_start, job.clip_end);
+  return t('full');
+}
+
+function size(bytes) {
+  if (!(bytes > 0)) return '';
+  const n = Math.min(3, Math.floor(Math.log(bytes) / Math.log(1024)));
+  return (bytes / (1024 ** n)).toLocaleString(document.documentElement.lang, {
+    maximumFractionDigits: 1,
+  }) + ' ' + ['B', 'KB', 'MB', 'GB'][n];
+}
+
+function timestamp(created) {
+  if (!created) return '';
+  const date = new Date(created * 1000);
+  const locale = document.documentElement.lang;
+  const today = date.toDateString() === new Date().toDateString();
+  const day = today ? t('today') : date.toLocaleDateString(locale, { day: 'numeric', month: 'short' });
+  return day + ' ' + date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hour12: false });
+}
+
+function jobGroup(job) {
+  if (job.status === 'pending' || job.status === 'running') return 'active';
+  if (job.status === 'ready' && !downloadable(job)) return 'error';
+  return job.status;
+}
+
+function details(job) {
+  if (job.status === 'ready' && !downloadable(job)) return t('fileMissing');
+  if (job.status === 'error') {
+    const values = [job.error, job.msg].map(s => s?.trim()).filter(s => s && !/^error$/i.test(s));
+    return [...new Set(values)].join('\n') || t('unknown');
   }
-  if (job.status === 'ready') return t('ui.status.ready');
-  if (job.status === 'cancelled') return t('ui.status.cancelled');
-  return job.status || '';
+  return job.status === 'cancelled' ? '' : job.msg || '';
 }
 
-function forgetAutoClaim(jobId) {
-  const claimed = loadIdSet(AUTO_CLAIMED_KEY);
-  claimed.delete(jobId);
-  saveIdSet(AUTO_CLAIMED_KEY, claimed);
+function setExpanded(row, open) {
+  $('.detail', row).hidden = !open;
+  row.querySelectorAll('[data-action="toggle"]').forEach(btn => btn.setAttribute('aria-expanded', open));
 }
 
-function renderJob(job) {
-  const pct = Math.round((job.progress || 0) * 100);
-  const isReady = job.status === 'ready';
-  const isError = job.status === 'error' || job.status === 'cancelled';
-  const isRunning = job.status === 'running' || job.status === 'pending';
-  const statusText = statusLabelFor(job);
-  const progressLabel = isRunning && pct > 0 ? `${pct}%` : '';
-  const msgText = isError ? '' : (job.msg || '');
+function createRow(job) {
+  const row = $('#row').content.firstElementChild.cloneNode(true);
+  row.dataset.id = job.id;
+  $('.detail', row).id = 'detail-' + job.id;
+  row.querySelectorAll('[data-action="toggle"]').forEach(btn => {
+    btn.setAttribute('aria-controls', $('.detail', row).id);
+  });
+  row.addEventListener('click', event => {
+    const button = event.target.closest('[data-action]');
+    if (!button) return;
+    const current = jobs.find(j => j.id === row.dataset.id);
+    if (!current) return;
+    switch (button.dataset.action) {
+      case 'toggle':
+        setExpanded(row, $('.detail', row).hidden);
+        break;
+      case 'download':
+        try {
+          download(current);
+          setClaim(current.id, true);
+          button.disabled = true;
+          setTimeout(() => { button.disabled = false; }, 1200);
+        } catch {
+          showError(t('downloadFailed'));
+        }
+        break;
+      case 'preview':
+        preview(current);
+        break;
+      case 'cancel':
+        void changeJob(current, 'cancel');
+        break;
+      case 'remove':
+        confirmRemoval(current);
+        break;
+    }
+  });
+  rows.set(job.id, row);
+  return row;
+}
 
-  const div = document.createElement('article');
-  div.className = 'job' + (isError ? ' error' : '') + (isReady ? ' ready' : '');
-  div.dataset.id = job.id;
+function updateRow(row, job) {
+  const state = job.status === 'ready' && !downloadable(job) ? 'missing' : job.status;
+  const previous = row.dataset.state;
+  row.dataset.state = state;
+  if (state !== previous && (state === 'error' || state === 'missing')) setExpanded(row, true);
+  const action = name => $('[data-action="' + name + '"]', row);
+  const tile = action('preview');
+  const kind = job.merge_clips ? 'layers' : (job.clip_start != null || job.clip_end != null ? 'scissors' : 'movie');
+  tile.dataset.kind = kind;
+  tile.disabled = !downloadable(job);
+  tile.title = tile.disabled ? clipLabel(job) : t('preview') + ' · ' + title(job);
+  tile.setAttribute('aria-label', tile.title);
+  $('use', tile).setAttribute('href', downloadable(job) ? '#play' : '#' + kind);
 
-  div.innerHTML = `
-    <div class="url">${escapeHtml(job.url || '')}</div>
-    ${job.filename ? `<div class="file">${escapeHtml(job.filename)}</div>` : ''}
-    <div class="status">${escapeHtml(statusText)}${progressLabel ? ` · ${progressLabel}` : ''}</div>
-    ${msgText && !isRunning ? `<div class="msg">${escapeHtml(msgText)}</div>` : ''}
-    ${isRunning ? `<div class="bar"><span style="width:${pct}%"></span></div>` : ''}
-    <div class="actions"></div>
-  `;
+  const name = title(job);
+  const meta = [host(job) !== name && host(job), clipLabel(job), size(job.size), job.save_target === 'nas' && 'NAS'];
+  $('.name', row).textContent = name;
+  $('.info', row).title = name + ' · ' + t('details');
+  $('.meta', row).textContent = meta.filter(Boolean).join('  ·  ');
+  $('time', row).textContent = timestamp(job.created_at);
+  $('.label use', row).setAttribute('href', '#' + (statusIcons[state] || 'clock'));
+  $('.label span', row).textContent = t(state);
+  const fraction = Math.max(0, Math.min(1, Number(job.progress) || 0));
+  const progress = $('progress', row);
+  progress.hidden = state !== 'running';
+  progress.setAttribute('aria-label', name);
+  progress.value = fraction;
+  $('.label strong', row).textContent = state === 'running' ? Math.min(99, Math.round(fraction * 100)) + '%' : '';
 
-  const actions = div.querySelector('.actions');
-  const canDownload = isReady && job.downloadable === true;
-  if (isReady && !canDownload) {
-    const warn = document.createElement('p');
-    warn.className = 'msg';
-    warn.textContent = t('ui.fileMissing');
-    div.insertBefore(warn, actions);
+  action('download').hidden = !downloadable(job);
+  action('download').title = t('savePC');
+  const active = jobGroup(job) === 'active';
+  action('cancel').hidden = !active;
+  action('remove').hidden = active;
+  action('remove').disabled = action('cancel').disabled = busy.has(job.id);
+  const report = action('diagnose');
+  report.hidden = !(state === 'error' && job.has_diagnose);
+  if (!report.hidden) {
+    report.href = fileUrl(job.id, 'diagnose');
+    report.download = 'clip-direct-diagnose-' + job.id.slice(0, 12) + '.json';
+    report.title = t('reportHint');
   }
-  if (canDownload) {
-    const dl = document.createElement('button');
-    dl.textContent = t('ui.saveToPc');
-    dl.addEventListener('click', () => {
-      hideApiError();
-      void triggerPcDownload(job).then((ok) => {
-        if (!ok) showDownloadError(job, new Error('failed'));
-      });
+  const ranges = job.clip_ranges?.map(([start, end]) => span(start, end)).join('  /  ');
+  $('.facts', row).textContent = [
+    ranges,
+    job.clip_encode_mode && t(job.clip_encode_mode), job.post_render && t('render'), job.browser_fetch && t('browser'),
+  ].filter(Boolean).join('  ·  ');
+  const p = $('.detail p', row);
+  const message = details(job).replace(/https?:\/\/[^\s"'<>]+/gi, url => host({ url }) || '…');
+  if (p.textContent !== message) p.textContent = message;
+}
+
+function buildFilters() {
+  const bar = $('#filters');
+  bar.replaceChildren();
+  for (const key of filters) {
+    const button = document.createElement('button');
+    button.dataset.key = key;
+    button.textContent = t(key);
+    const count = document.createElement('span');
+    count.className = 'count';
+    button.append(count);
+    button.addEventListener('click', () => {
+      filter = key;
+      render();
     });
-    actions.appendChild(dl);
+    bar.append(button);
   }
-  if (isRunning) {
-    const cancel = document.createElement('button');
-    cancel.className = 'secondary';
-    cancel.textContent = t('ui.cancel');
-    cancel.addEventListener('click', async () => {
-      cancel.disabled = true;
-      await api(`/api/jobs/${encodeURIComponent(job.id)}/cancel`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: '{}',
-      }).catch(() => {});
-      refresh();
-    });
-    actions.appendChild(cancel);
-  }
-  if (job.status === 'error' && job.has_diagnose) {
-    const diag = document.createElement('a');
-    diag.className = 'btn secondary';
-    diag.href = fileUrl(job.id, 'diagnose');
-    diag.download = `clip-direct-diagnose-${job.id.slice(0, 12)}.json`;
-    diag.textContent = t('ui.diagnose');
-    diag.title = t('ui.diagnoseHint');
-    actions.appendChild(diag);
-  }
-  if (isReady || isError) {
-    const rm = document.createElement('button');
-    rm.className = 'secondary';
-    rm.textContent = t('ui.remove');
-    rm.addEventListener('click', async () => {
-      await api(`/api/jobs/${encodeURIComponent(job.id)}`, { method: 'DELETE' }).catch(() => {});
-      forgetAutoClaim(job.id);
-      refresh();
-    });
-    actions.appendChild(rm);
-  }
-
-  return div;
 }
 
-function escapeHtml(s) {
-  const d = document.createElement('div');
-  d.textContent = s;
-  return d.innerHTML;
+// Reuse the same DOM nodes across polls, including focused controls and open details.
+function render() {
+  const query = $('#query').value.trim().toLowerCase();
+  const list = $('#jobs');
+  const filtered = jobs.filter(j => !query ||
+    [title(j), j.page_title, host(j), clipLabel(j)].join(' ').toLowerCase().includes(query));
+  for (const button of $('#filters').children) {
+    const key = button.dataset.key;
+    const count = key === 'all' ? filtered.length : filtered.filter(j => jobGroup(j) === key).length;
+    $('.count', button).textContent = count;
+    button.setAttribute('aria-pressed', filter === key);
+    button.hidden = key === 'cancelled' && !count && filter !== key;
+  }
+  const visible = filtered.filter(j => filter === 'all' || jobGroup(j) === filter);
+  const ids = new Set(visible.map(job => job.id));
+  for (const [id, row] of rows) {
+    if (ids.has(id)) continue;
+    row.remove();
+    rows.delete(id);
+  }
+  let next = list.firstElementChild;
+  for (const job of visible) {
+    const row = rows.get(job.id) || createRow(job);
+    if (row !== next) list.insertBefore(row, next);
+    else next = next.nextElementSibling;
+    updateRow(row, job);
+  }
+  $('#loading').hidden = loaded || connection === 'offline';
+  $('#columns').hidden = !visible.length;
+  $('#empty').hidden = !loaded || !!jobs.length || !!query || filter !== 'all';
+  $('#noMatch').hidden = !loaded || !!visible.length || !$('#empty').hidden;
+  $('.panel').hidden = !loaded && connection === 'offline';
 }
 
-let pollTimer = null;
+function resetFilters() {
+  filter = 'all';
+  $('#query').value = '';
+  render();
+}
 
-async function refresh() {
-  if (refreshInFlight) return;
-  refreshInFlight = true;
-  let pollMs = 5000;
+function preview(job) {
+  $('#previewTitle').textContent = title(job);
+  $('#videoError').hidden = true;
+  const video = $('#video');
+  video.src = fileUrl(job.id);
+  $('#previewDialog').showModal();
+  video.play().catch(() => { /* Native controls allow manual playback. */ });
+}
+
+async function changeJob(job, action) {
+  if (busy.has(job.id)) return;
+  busy.add(job.id);
+  $('#actionError').hidden = true;
+  render();
   try {
-    const jobs = await fetchJobs();
-    const root = document.getElementById('jobs');
-    const empty = document.getElementById('empty');
-    const tabWarn = document.getElementById('tabWarn');
-    if (!root || !empty) {
-      throw new Error('UI markup missing');
-    }
-    root.innerHTML = '';
-    hideApiError();
-    if (!jobs.length) {
-      empty.hidden = false;
-      if (tabWarn) tabWarn.hidden = true;
-      pollMs = 5000;
-    } else {
-      empty.hidden = true;
-      jobs.sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
-      for (const job of jobs) {
-        root.appendChild(renderJob(job));
-      }
-      await autoDownloadReadyJobs(jobs);
-      const hasActive = jobs.some((j) => j.status === 'running' || j.status === 'pending');
-      pollMs = hasActive ? 2000 : 8000;
-    }
+    const path = jobPath(job.id);
+    if (action === 'delete') await api(path, 'DELETE');
+    else await api(path + '/' + action, 'POST', {});
+    if (action !== 'cancel') setClaim(job.id, false);
   } catch (err) {
-    console.error('Clip-Direct UI refresh failed', err);
-    showApiError(err);
-    pollMs = 5000;
+    showError(action === 'delete' && err.status === 409 ? t('deleteFailed') : errorMessage(err));
   } finally {
-    refreshInFlight = false;
-    schedulePoll(pollMs);
+    busy.delete(job.id);
+    render();
+    void refresh();
   }
 }
 
-function schedulePoll(ms) {
-  if (pollTimer) clearTimeout(pollTimer);
-  pollTimer = setTimeout(() => refresh(), ms);
+function updateRemoveDialog() {
+  const removeFile = $('#deleteFile').checked;
+  const btn = $('#confirmRemove');
+  btn.className = removeFile ? 'danger' : 'primary';
+  btn.textContent = t(removeFile ? 'delete' : 'dismiss');
+  $('#removeHint').textContent = t(removeFile ? 'deleteHint' : removal.job.filename ? 'keepHint' : 'removeHint');
 }
 
-function setupTabWarning() {
-  const el = document.getElementById('tabWarn');
-  if (!el || !('BroadcastChannel' in window)) return;
+function confirmRemoval(job) {
+  removal = { job, canDismiss };
+  $('#removeName').textContent = title(job);
+  // A legacy backend only has DELETE. Never imply that it will keep the file.
+  $('#deleteChoice').hidden = !job.filename || !canDismiss;
+  $('#deleteFile').checked = !!job.filename && !canDismiss;
+  updateRemoveDialog();
+  $('#removeDialog').showModal();
+}
 
-  const channel = new BroadcastChannel('clip-direct-ui');
-  const tabId = crypto.randomUUID();
-  const peers = new Set();
+function parseTime(value) {
+  const text = value.trim().replace(',', '.');
+  if (!text) return null;
+  if (!/^\d+(?::[0-5]?\d){0,2}(?:\.\d{1,3})?$/.test(text)) return NaN;
+  return text.split(':').reduce((n, part) => n * 60 + Number(part), 0);
+}
 
-  channel.postMessage({ type: 'hello', tabId });
-
-  channel.onmessage = (ev) => {
-    const msg = ev.data;
-    if (!msg || msg.tabId === tabId) return;
-    if (msg.type === 'hello') {
-      peers.add(msg.tabId);
-      channel.postMessage({ type: 'hello', tabId });
-      el.hidden = false;
-    }
+async function submitLink(event) {
+  event.preventDefault();
+  const submit = $('#addForm .primary');
+  if (submit.disabled) return;
+  const error = $('#addError');
+  error.hidden = true;
+  const invalid = (message, field) => {
+    error.textContent = t(message);
+    error.hidden = false;
+    $(field).focus();
   };
-
-  window.addEventListener('beforeunload', () => {
-    channel.postMessage({ type: 'bye', tabId });
-    channel.close();
-  });
+  let url;
+  try {
+    url = new URL($('#url').value.trim());
+    if (!['http:', 'https:'].includes(url.protocol)) return invalid('invalidUrl', '#url');
+  } catch {
+    return invalid('invalidUrl', '#url');
+  }
+  const start = parseTime($('#start').value);
+  const end = parseTime($('#end').value);
+  if (start != null && !Number.isFinite(start)) return invalid('invalidTime', '#start');
+  if (end != null && (!Number.isFinite(end) || end <= (start || 0))) return invalid('invalidTime', '#end');
+  const body = {
+    url: url.href,
+    page_title: $('#name').value.trim() || url.hostname + ' Clip',
+    clip_start: start, clip_end: end,
+    clip_encode_mode: $('#modeRow').hidden ? 'preserve' : $('#mode').value,
+  };
+  submit.disabled = true;
+  try {
+    await api('/api/jobs', 'POST', body);
+    $('#addDialog').close();
+    $('#addForm').reset();
+    $('#modeRow').hidden = true;
+    resetFilters();
+    void refresh();
+  } catch (err) {
+    error.textContent = err.status === 400 ? t('rejected') : errorMessage(err);
+    error.hidden = false;
+  } finally {
+    submit.disabled = false;
+  }
 }
 
-function ensureSettingsBar() {
-  if (document.getElementById('settingsBar')) return;
-  const bar = document.createElement('div');
-  bar.id = 'settingsBar';
-  bar.style.marginBottom = '16px';
-  const label = document.createElement('label');
-  label.style.display = 'flex';
-  label.style.alignItems = 'center';
-  label.style.gap = '8px';
-  label.style.color = '#9aa0a6';
-  label.style.fontSize = '0.9rem';
-  const cb = document.createElement('input');
-  cb.type = 'checkbox';
-  cb.checked = autoDownloadEnabled();
-  cb.addEventListener('change', () => setAutoDownload(cb.checked));
-  label.appendChild(cb);
-  const autoText = document.createElement('span');
-  autoText.setAttribute('data-i18n', 'ui.autoSave');
-  label.appendChild(autoText);
-  bar.appendChild(label);
-  const hint = document.createElement('p');
-  hint.style.color = '#9aa0a6';
-  hint.style.fontSize = '0.8rem';
-  hint.style.margin = '8px 0 0';
-  hint.setAttribute('data-i18n', 'ui.autoSaveHint');
-  bar.appendChild(hint);
-  document.querySelector('header').after(bar);
-  applyUiI18n(bar);
+function showConnection() {
+  $('#server').dataset.state = connection;
+  $('#server').textContent = t(connection);
+  $('#server').title = location.host + ' · ' + t(connection);
+  $('#apiError').hidden = connection !== 'offline';
+  $('#apiError span').textContent = t(authRequired ? 'tokenRequired' : 'apiError');
+  $('#reconnect').textContent = t(authRequired ? 'connect' : 'retry');
+  $('#newJob').disabled = connection !== 'online';
 }
 
-function setupLocaleSelector() {
-  const select = document.getElementById('uiLocaleSelect');
-  if (!select) return;
-  select.value = getUiLocale();
-  select.addEventListener('change', async () => {
-    await initUiI18n(select.value);
-    applyUiI18n();
-    refresh();
-  });
+let pollTimer;
+let loading = false;
+let needsRefresh = false;
+async function refresh() {
+  if (loading) {
+    needsRefresh = true;
+    return;
+  }
+  clearTimeout(pollTimer);
+  loading = true;
+  try {
+    const data = await api('/api/jobs');
+    if (!Array.isArray(data.jobs)) throw new Error('Invalid job list');
+    jobs = data.jobs.sort((a, b) => b.created_at - a.created_at);
+    canDismiss = data.can_dismiss === true;
+    loaded = true;
+    connection = 'online';
+    authRequired = false;
+    autoPrompted = false;
+    if ($('#tokenDialog').open) $('#tokenDialog').close();
+  } catch (err) {
+    connection = 'offline';
+    authRequired = err.status === 401;
+    if (authRequired && !autoPrompted && !$('dialog[open]')) {
+      autoPrompted = true;
+      $('#tokenDialog').showModal();
+    }
+  } finally {
+    loading = false;
+    const active = jobs.some(j => jobGroup(j) === 'active');
+    pollTimer = setTimeout(refresh, needsRefresh ? 0 : (active && connection === 'online' ? 2000 : 5000));
+    needsRefresh = false;
+  }
+  showConnection();
+  render();
+  if (connection === 'online') void saveReady();
+}
+
+function watchTabs() {
+  if (!('BroadcastChannel' in window)) return;
+  const channel = new BroadcastChannel('clip-direct-ui');
+  const tabId = crypto.randomUUID?.() || String(Math.random());
+  const peers = new Map();
+  const send = type => channel.postMessage({ type, tabId });
+  const update = () => {
+    for (const [id, seen] of peers) {
+      if (Date.now() - seen > 90000) peers.delete(id);
+    }
+    $('#tabWarn').hidden = !peers.size || !autoEnabled();
+  };
+  channel.onmessage = ({ data }) => {
+    if (!data?.tabId || data.tabId === tabId) return;
+    if (data.type === 'bye') peers.delete(data.tabId);
+    else peers.set(data.tabId, Date.now());
+    // An acknowledgement must not cause another reply.
+    if (data.type === 'hello') send('present');
+    update();
+  };
+  setInterval(() => { send('present'); update(); }, 30000);
+  window.addEventListener('pagehide', () => send('bye'));
+  window.addEventListener('pageshow', () => send('hello'));
+  window.addEventListener('storage', update);
+  $('#autoSave').addEventListener('change', update);
+  send('hello');
+}
+
+async function translate(locale) {
+  $('#uiLocaleSelect').value = await initUiI18n(locale);
+  applyUiI18n();
+  applyUiI18n($('#row').content);
+  buildFilters();
+  showConnection();
+  render();
 }
 
 async function boot() {
-  try {
-    await initUiI18n();
-  } catch (err) {
-    console.error('Clip-Direct UI locale failed', err);
-  }
-  try {
-    applyUiI18n();
-    setupLocaleSelector();
-    ensureSettingsBar();
-    setupTabWarning();
-  } catch (err) {
-    console.error('Clip-Direct UI setup failed', err);
-  }
-  refresh();
+  await translate();
+  $('#uiLocaleSelect').onchange = e => translate(e.target.value);
+  $('#refresh').onclick = () => {
+    $('#refresh').classList.add('busy');
+    setTimeout(() => $('#refresh').classList.remove('busy'), 600);
+    void refresh();
+  };
+  $('#autoSave').checked = autoEnabled();
+  $('#autoSave').onchange = event => {
+    localStorage.setItem(AUTO_KEY, String(event.target.checked));
+    if (event.target.checked) void refresh();
+  };
+  window.addEventListener('storage', event => {
+    if (event.key === AUTO_KEY) $('#autoSave').checked = autoEnabled();
+    if (event.key === TOKEN_KEY || event.key === AUTO_KEY) void refresh();
+  });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) void refresh(); });
+  window.addEventListener('online', refresh);
+  $('#query').oninput = render;
+  $('#reset').onclick = resetFilters;
+  $('#actionError button').onclick = () => { $('#actionError').hidden = true; };
+  $('#reconnect').onclick = () => authRequired ? $('#tokenDialog').showModal() : refresh();
+  $('#tokenForm').onsubmit = event => {
+    event.preventDefault();
+    const token = $('#token').value.trim();
+    if (!token) return;
+    localStorage.setItem(TOKEN_KEY, token);
+    $('#tokenDialog').close();
+    void refresh();
+  };
+  $('#tokenDialog').onclose = () => $('#tokenForm').reset();
+  $('#newJob').onclick = () => {
+    $('#addError').hidden = true;
+    $('#addDialog').showModal();
+  };
+  $('#addForm').oninput = () => {
+    $('#addError').hidden = true;
+    $('#modeRow').hidden = !($('#start').value.trim() || $('#end').value.trim());
+  };
+  $('#addForm').onsubmit = submitLink;
+  $('#deleteFile').onchange = updateRemoveDialog;
+  $('#removeForm').onsubmit = event => {
+    event.preventDefault();
+    $('#removeDialog').close();
+    // Keep the action shown to the user even if a different server version
+    // responds to a poll while the confirmation is open.
+    const action = removal.canDismiss && !$('#deleteFile').checked ? 'dismiss' : 'delete';
+    void changeJob(removal.job, action);
+  };
+  document.querySelectorAll('[data-close]').forEach(button => {
+    button.onclick = () => button.closest('dialog').close();
+  });
+  $('#video').onerror = () => { $('#videoError').hidden = false; };
+  $('#previewDialog').onclose = () => {
+    $('#video').pause();
+    $('#video').removeAttribute('src');
+    $('#video').load();
+  };
+  watchTabs();
+  void refresh();
 }
 
-boot();
+boot().catch(err => {
+  console.error('Clip-Direct setup failed', err);
+  $('#loading').textContent = 'Clip-Direct · ' + err.message;
+});

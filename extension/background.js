@@ -62,6 +62,8 @@ function updateBadge(tabId) {
 }
 
 function recordDetectedUrl(tabId, url, meta) {
+  // The job UI can play finished files. Never record its token-bearing links.
+  if (/\/api\/jobs\/[^/?#]+\/file(?:[?#]|$)/i.test(url)) return;
   let kind = classifyMediaUrl(url);
   if (!kind && isHlsSegmentUrl(url)) {
     kind = 'hls-segment';

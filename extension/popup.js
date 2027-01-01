@@ -7,6 +7,11 @@ import { loadSettings, saveClipDraft, saveSettings } from './lib/storage.js';
 const statusEl = document.getElementById('status');
 const pageUrlEl = document.getElementById('pageUrl');
 const nowTimeEl = document.getElementById('nowTime');
+const durationEl = document.getElementById('videoDuration');
+const timeline = document.getElementById('timeline');
+const clipRanges = document.getElementById('clipRanges');
+const pendingRange = document.getElementById('pendingRange');
+const playhead = document.getElementById('playhead');
 const pendingRowEl = document.getElementById('pendingRow');
 const pendingEl = document.getElementById('pending');
 const hintTopEl = document.getElementById('hintTop');
@@ -45,6 +50,10 @@ let pageKey = null;
 let clips = [];
 let pendingStart = null;
 let nowSeconds = null;
+let duration = 0;
+let sending = false;
+let editing = 0;
+let editQueue = Promise.resolve();
 let activeTabId = null;
 let streams = [];
 let pollTimer = null;
@@ -99,6 +108,7 @@ async function refreshFastServer() {
     }
     btnFastServer.classList.toggle('is-on', state === 'on');
     btnFastServer.classList.toggle('is-down', state === 'down');
+    btnFastServer.setAttribute('aria-pressed', String(settings.fastServerEnabled));
     btnFastServer.title = t(`popup.pc.${state}`, { url });
   } finally {
     fastProbeBusy = false;
@@ -176,7 +186,7 @@ async function refreshClipboardUi() {
 }
 
 async function copyClipsToClipboard() {
-  const source = activeClipSource();
+  const source = await clipsReadyToSend();
   if (!source.length) {
     setStatus('popup.status.noClips');
     return;
@@ -195,6 +205,7 @@ async function copyClipsToClipboard() {
 }
 
 async function pasteClipsFromClipboard() {
+  await editQueue;
   const cbRes = await sendBg('getClipClipboard');
   const clipboard = cbRes?.clipboard;
   if (!clipboard?.clips?.length) {
@@ -217,13 +228,12 @@ async function pasteClipsFromClipboard() {
   }
 }
 
-btnCopyClips?.addEventListener('click', () => {
-  void copyClipsToClipboard();
-});
+function showError(error) {
+  setStatus('popup.status.error', { error: error?.message || String(error) });
+}
 
-btnPasteClips?.addEventListener('click', () => {
-  void pasteClipsFromClipboard();
-});
+btnCopyClips.addEventListener('click', () => copyClipsToClipboard().catch(showError));
+btnPasteClips.addEventListener('click', () => pasteClipsFromClipboard().catch(showError));
 
 function syncClipsFromResult(res) {
   if (!res?.ok || !Array.isArray(res.clips)) return;
@@ -248,9 +258,10 @@ function isSelected(clip) {
 
 /** Start/end in seconds, or null when the clip has no usable range. */
 function clipRange(clip) {
+  if (!clip) return null;
   const start = parseClockTime(clip.start);
   const end = parseClockTime(clip.end);
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
+  if (!Number.isFinite(start) || start < 0 || !Number.isFinite(end) || end <= start) return null;
   return { start, end };
 }
 
@@ -267,11 +278,14 @@ function overlappingClip(list, ranges, index) {
   ));
 }
 
-function buildClipRow(clip, index, { range, overlapWith }) {
+/** Clip edits replace a whole session list. Order writes and wait for them before queueing. */
+function queueEdit(action) {
+  editing++;
+  editQueue = editQueue.then(action).catch(showError).finally(() => { editing--; });
+}
+
+function buildClipRow(clip, index) {
   const li = document.createElement('li');
-  li.classList.toggle('clip-off', !isSelected(clip));
-  li.classList.toggle('clip-bad', !range);
-  li.classList.toggle('clip-overlap', !!range && overlapWith >= 0);
 
   const pick = document.createElement('label');
   pick.className = 'clip-pick';
@@ -279,7 +293,11 @@ function buildClipRow(clip, index, { range, overlapWith }) {
   const selectCb = document.createElement('input');
   selectCb.type = 'checkbox';
   selectCb.checked = isSelected(clip);
-  selectCb.addEventListener('change', () => setClipMergeIncluded(index, selectCb.checked));
+  selectCb.setAttribute('aria-label', `#${index + 1} · ${pick.title}`);
+  selectCb.addEventListener('change', () => {
+    const checked = selectCb.checked;
+    queueEdit(() => setClipMergeIncluded(index, checked));
+  });
   const num = document.createElement('span');
   num.className = 'clip-index';
   num.textContent = `#${index + 1}`;
@@ -294,7 +312,7 @@ function buildClipRow(clip, index, { range, overlapWith }) {
   startInput.className = 'clip-time-input';
   startInput.value = clip.start || '';
   startInput.title = t('popup.clip.startTitle');
-  startInput.setAttribute('aria-label', t('popup.clip.startTitle'));
+  startInput.setAttribute('aria-label', `#${index + 1} · ${startInput.title}`);
   startInput.spellcheck = false;
 
   const sep = document.createElement('span');
@@ -306,49 +324,44 @@ function buildClipRow(clip, index, { range, overlapWith }) {
   endInput.className = 'clip-time-input';
   endInput.value = clip.end || '';
   endInput.title = t('popup.clip.endTitle');
-  endInput.setAttribute('aria-label', t('popup.clip.endTitle'));
+  endInput.setAttribute('aria-label', `#${index + 1} · ${endInput.title}`);
   endInput.spellcheck = false;
 
-  function resetInputs() {
-    startInput.value = clip.start || '';
-    endInput.value = clip.end || '';
-    startInput.classList.remove('clip-time-invalid');
-    endInput.classList.remove('clip-time-invalid');
-  }
-
-  async function commitTimes() {
-    const res = await updateTabClipTimes(index, startInput.value, endInput.value);
-    if (res?.ok) {
-      clip.start = res.clips[index]?.start ?? startInput.value;
-      clip.end = res.clips[index]?.end ?? endInput.value;
-      resetInputs();
-      return;
-    }
-    startInput.classList.add('clip-time-invalid');
-    endInput.classList.add('clip-time-invalid');
-    setStatus('popup.status.error', { error: clipTimeErrorMessage(res?.error) });
-  }
-
   function bindTimeInput(input) {
+    input.addEventListener('input', updateButtons);
     input.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        const time = parseClockTime(input.value);
+        if (!Number.isFinite(time)) return;
+        const delta = (e.key === 'ArrowUp' ? 1 : -1) * (e.shiftKey ? 10 : 1);
+        input.value = formatClockTime(Math.max(0, time + delta));
+        updateButtons();
+      }
       if (e.key === 'Enter') {
         e.preventDefault();
         input.blur();
       }
       if (e.key === 'Escape') {
         e.preventDefault();
-        resetInputs();
+        const saved = activeClipSource()[index] || clip;
+        startInput.value = saved.start;
+        endInput.value = saved.end;
+        updateButtons();
         input.blur();
       }
     });
     input.addEventListener('blur', () => {
-      const normStart = normalizeClockTime(startInput.value);
-      const normEnd = normalizeClockTime(endInput.value);
-      if (normStart === clip.start && normEnd === clip.end) {
-        resetInputs();
-        return;
-      }
-      void commitTimes();
+      const { start, end } = readTimes(li);
+      if (!clipRange({ start, end })) return;
+      startInput.value = start;
+      endInput.value = end;
+      // Saving must not replace the input or the button receiving the next click.
+      queueEdit(async () => {
+        const saved = activeClipSource()[index];
+        if (!li.isConnected || !saved || (start === saved.start && end === saved.end)) return;
+        await updateTabClipTimes(index, start, end);
+      });
     });
   }
 
@@ -361,22 +374,14 @@ function buildClipRow(clip, index, { range, overlapWith }) {
 
   const dur = document.createElement('span');
   dur.className = 'clip-dur';
-  if (!range) {
-    dur.textContent = '!';
-    dur.title = t('popup.clip.endBeforeStart');
-  } else {
-    dur.textContent = formatClockTime(range.end - range.start);
-    dur.title = overlapWith >= 0
-      ? t('popup.clip.overlap', { other: overlapWith + 1 })
-      : t('popup.clip.durationTitle');
-  }
 
   const del = document.createElement('button');
   del.type = 'button';
-  del.className = 'clip-del';
-  del.textContent = '×';
+  del.className = 'clip-del icon-link';
+  del.append(document.getElementById('deleteIcon').content.cloneNode(true));
   del.title = t('popup.clip.removeTitle');
-  del.addEventListener('click', () => removeTabClip(index));
+  del.setAttribute('aria-label', `${del.title} #${index + 1}`);
+  del.addEventListener('click', () => removeTabClip(index).catch(showError));
 
   li.appendChild(pick);
   li.appendChild(times);
@@ -396,12 +401,12 @@ async function updateTabClipTimes(index, start, end) {
     end,
   });
   if (res?.ok) {
+    const wasInvalid = !clipRange(activeClipSource()[index]);
     syncClipsFromResult(res);
-    renderClips();
-    renderStreams();
+    if (wasInvalid) renderStreams();
     updateButtons();
   } else {
-    setStatus('popup.status.error', { error: clipTimeErrorMessage(res?.error) });
+    throw new Error(clipTimeErrorMessage(res?.error));
   }
   return res;
 }
@@ -417,15 +422,19 @@ async function setClipMergeIncluded(index, includeInMerge) {
   });
   if (res?.ok) {
     syncClipsFromResult(res);
-    renderClips();
+    const checked = clipListEl.children[index]?.querySelector('input[type="checkbox"]');
+    if (checked) checked.checked = includeInMerge;
     renderStreams();
     updateButtons();
   } else {
+    renderClips();
+    updateButtons();
     setStatus('popup.status.error', { error: res?.error || '?' });
   }
 }
 
 async function removeTabClip(index) {
+  await editQueue;
   const tabId = await getActiveTabId();
   const res = await chrome.runtime.sendMessage({
     action: 'removeTabClip',
@@ -455,7 +464,7 @@ async function setAllSelected(checked) {
 
 btnToggleAll?.addEventListener('click', () => {
   const source = activeClipSource();
-  void setAllSelected(!source.every(isSelected));
+  queueEdit(() => setAllSelected(!source.every(isSelected)));
 });
 
 async function getActiveTabId() {
@@ -485,8 +494,23 @@ function refererLabel(stream) {
   }
 }
 
-async function sendStream(stream, withClips, button, mergeClips = false) {
-  button.disabled = true;
+/** Queue buttons share a lock. A poll must not re-enable them in flight. */
+async function submit(send) {
+  if (sending) return;
+  sending = true;
+  updateButtons();
+  try {
+    await editQueue;
+    await send();
+  } catch (err) {
+    showError(err);
+  } finally {
+    sending = false;
+    updateButtons();
+  }
+}
+
+async function sendStream(stream, withClips, mergeClips = false) {
   if (mergeClips) setStatus('popup.status.sendingMerge');
   else if (withClips) setStatus('popup.status.sendingCut');
   else setStatus('popup.status.sendingStream');
@@ -497,36 +521,22 @@ async function sendStream(stream, withClips, button, mergeClips = false) {
     clipPayload = mergeClips ? clipsForMerge(source) : selectedClips(source);
     if (mergeClips && clipPayload.length < 2) {
       setStatus('popup.status.mergeNeedTwo');
-      button.disabled = false;
       return;
     }
     if (!clipPayload.length) {
       setStatus('popup.status.noClips');
-      button.disabled = false;
       return;
     }
   }
 
-  try {
-    const result = await chrome.runtime.sendMessage({
-      action: 'queueStream',
-      stream,
-      pageUrl,
-      clips: clipPayload,
-      mergeClips,
-    });
-    if (result?.ok) {
-      const tag = serverTag(result);
-      if (mergeClips) setStatus('popup.status.mergeQueued', undefined, tag);
-      else if (withClips) setStatus('popup.status.cutQueued', undefined, tag);
-      else setStatus('popup.status.streamQueued', undefined, tag);
-    } else if (result?.errorKey) {
-      setStatus('popup.status.error', { error: t(result.errorKey) });
-    } else {
-      setStatus('popup.status.error', { error: result?.error || '?' });
-    }
-  } finally {
-    button.disabled = false;
+  const result = await sendBg('queueStream', { stream, pageUrl, clips: clipPayload, mergeClips });
+  if (result?.ok) {
+    const tag = serverTag(result);
+    if (mergeClips) setStatus('popup.status.mergeQueued', undefined, tag);
+    else if (withClips) setStatus('popup.status.cutQueued', undefined, tag);
+    else setStatus('popup.status.streamQueued', undefined, tag);
+  } else {
+    showError(result?.errorKey ? t(result.errorKey) : result?.error || '?');
   }
 }
 
@@ -536,7 +546,7 @@ function streamButton(className, label, title, onClick) {
   btn.className = `btn ${className}`;
   btn.textContent = label;
   if (title) btn.title = title;
-  btn.addEventListener('click', () => onClick(btn));
+  btn.addEventListener('click', () => submit(onClick));
   return btn;
 }
 
@@ -566,38 +576,39 @@ function renderStreams() {
     const meta = document.createElement('div');
     meta.className = 'stream-meta';
     meta.textContent = host ? `${host} · ${refererLabel(stream)}` : refererLabel(stream);
+    meta.title = meta.textContent;
 
     const btnGroup = document.createElement('div');
     btnGroup.className = 'stream-btns';
     if (source.length) {
       if (selectedCount > 0) {
         btnGroup.appendChild(streamButton(
-          'btn-primary',
+          'btn-primary with-clips',
           t('popup.stream.cutOne', { count: selectedCount }),
           t('popup.stream.cutOneTitle'),
-          (btn) => sendStream(stream, true, btn, false),
+          () => sendStream(stream, true),
         ));
       }
       if (mergeCount >= 2) {
         btnGroup.appendChild(streamButton(
-          'btn-merge',
+          'btn-merge with-clips',
           t('popup.stream.merge', { count: mergeCount }),
           t('popup.stream.mergeTitle'),
-          (btn) => sendStream(stream, true, btn, true),
+          () => sendStream(stream, true, true),
         ));
       }
       btnGroup.appendChild(streamButton(
         '',
         t('popup.stream.full'),
         t('popup.stream.fullTitle'),
-        (btn) => sendStream(stream, false, btn),
+        () => sendStream(stream, false),
       ));
     } else {
       btnGroup.appendChild(streamButton(
         'btn-primary',
         t('popup.stream.send'),
         t('popup.stream.fullTitle'),
-        (btn) => sendStream(stream, false, btn),
+        () => sendStream(stream, false),
       ));
     }
 
@@ -620,25 +631,20 @@ async function refreshStreams() {
   ]);
   const nextStreams = Array.isArray(streamRes?.streams) ? streamRes.streams : [];
   const nextClips = Array.isArray(clipsRes?.tabClips?.clips) ? clipsRes.tabClips.clips : [];
-  tabPageKey = clipsRes?.tabClips?.pageKey || null;
   const cbRes = await sendBg('getClipClipboard');
   const clipboard = cbRes?.clipboard || null;
-  if (isEditingClipTime()) {
-    updateClipboardUi(clipboard);
-    return;
-  }
   // Rebuilding the lists every poll would steal hover/focus from their buttons.
-  const changed = JSON.stringify(nextStreams) !== JSON.stringify(streams)
-    || JSON.stringify(nextClips) !== JSON.stringify(tabClips);
+  const canSyncClips = !editing && !isEditingClipTime() && !sending && !clipListEl.querySelector('.clip-bad');
+  const clipsChanged = canSyncClips && JSON.stringify(nextClips) !== JSON.stringify(tabClips);
+  const streamsChanged = JSON.stringify(nextStreams) !== JSON.stringify(streams);
   streams = nextStreams;
-  tabClips = nextClips;
-  if (tabClips.length) {
-    clips = [...tabClips];
-  }
-  if (changed) {
+  if (canSyncClips) tabPageKey = clipsRes?.tabClips?.pageKey || null;
+  if (clipsChanged) {
+    tabClips = nextClips;
+    if (clipsRes?.tabClips) clips = [...tabClips];
     renderClips();
-    renderStreams();
   }
+  if (clipsChanged || streamsChanged) renderStreams();
   updateClipboardUi(clipboard);
   if (statusKey === 'popup.status.noVideo' && (streams.length || activeClipSource().length)) {
     // Embed pages: the player lives in an iframe, so the top frame has no video of its own.
@@ -653,6 +659,7 @@ async function refreshLive() {
   setPageUrl(state.pageUrl);
   if ('pendingStart' in state) pendingStart = state.pendingStart || null;
   nowSeconds = state.ok && Number.isFinite(state.currentTime) ? state.currentTime : null;
+  duration = Number.isFinite(state.duration) ? state.duration : 0;
   if (state.ok) {
     btnStart.disabled = false;
     if (statusKey === 'popup.status.noVideo' || statusKey === 'popup.status.connecting') {
@@ -667,6 +674,8 @@ async function poll() {
   polling = true;
   try {
     await Promise.all([refreshLive(), refreshStreams()]);
+  } catch (error) {
+    showError(error);
   } finally {
     polling = false;
   }
@@ -717,20 +726,63 @@ function clearStatus() {
 
 function renderClips() {
   clipListEl.innerHTML = '';
-  const source = activeClipSource();
-  const ranges = source.map(clipRange);
-  source.forEach((clip, index) => {
-    clipListEl.appendChild(buildClipRow(clip, index, {
-      range: ranges[index],
-      overlapWith: overlappingClip(source, ranges, index),
-    }));
+  activeClipSource().forEach((clip, index) => clipListEl.append(buildClipRow(clip, index)));
+}
+
+function timeError(clip) {
+  return t(!clip.start || !clip.end ? 'popup.clip.invalidTime' : 'popup.clip.endBeforeStart');
+}
+
+function updateClipRows(source, ranges) {
+  Array.from(clipListEl.children).forEach((li, index) => {
+    const clip = source[index];
+    if (!clip) return;
+    const range = ranges[index];
+    const overlap = overlappingClip(source, ranges, index);
+    li.classList.toggle('clip-off', !isSelected(clip));
+    li.classList.toggle('clip-bad', !range);
+    li.classList.toggle('clip-overlap', overlap >= 0);
+    li.querySelectorAll('.clip-time-input').forEach((input) => {
+      input.setAttribute('aria-invalid', String(!range));
+    });
+    const durationLabel = li.querySelector('.clip-dur');
+    durationLabel.textContent = range ? formatClockTime(range.end - range.start) : '!';
+    if (!range) durationLabel.title = timeError(clip);
+    else durationLabel.title = overlap >= 0
+      ? t('popup.clip.overlap', { other: overlap + 1 })
+      : t('popup.clip.durationTitle');
   });
 }
 
-function updateClipSummary(source) {
+function updateTimeline(source, ranges) {
+  const visible = duration > 0 && nowSeconds != null;
+  timeline.hidden = !visible;
+  durationEl.textContent = visible ? `/ ${formatClockTime(duration)}` : '';
+  if (!visible) return;
+  const percent = (seconds) => Math.min(100, Math.max(0, seconds / duration * 100));
+  const position = (element, start, end) => {
+    element.style.left = `${percent(start)}%`;
+    element.style.width = `${Math.max(0, percent(end) - percent(start))}%`;
+  };
+  playhead.style.left = `${percent(nowSeconds)}%`;
+  const pending = parseClockTime(pendingStart);
+  pendingRange.hidden = !Number.isFinite(pending);
+  if (!pendingRange.hidden) position(pendingRange, pending, nowSeconds);
+  clipRanges.replaceChildren();
+  ranges.forEach((range, i) => {
+    if (!range || range.start >= duration) return;
+    const span = document.createElement('span');
+    position(span, range.start, range.end);
+    span.classList.toggle('off', !isSelected(source[i]));
+    span.title = `#${i + 1} · ${source[i].start} – ${source[i].end}`;
+    clipRanges.append(span);
+  });
+}
+
+function updateClipSummary(source, ranges) {
   // Same list the send buttons use, so the numbers match what actually goes out.
   const sendable = selectedClips(source);
-  const invalid = source.filter((clip) => !clipRange(clip)).length;
+  const invalid = ranges.filter((range) => !range).length;
   const total = sendable.reduce((sum, clip) => {
     const range = clipRange(clip);
     return range ? sum + (range.end - range.start) : sum;
@@ -744,7 +796,11 @@ function updateClipSummary(source) {
     total: source.length,
     duration: formatClockTime(total),
   });
-  if (invalid) summary += ` · ${t('popup.clip.summaryInvalid', { count: invalid })}`;
+  clipSummaryEl.classList.toggle('has-error', invalid > 0);
+  if (invalid) {
+    const index = ranges.indexOf(null);
+    summary = `#${index + 1} · ${timeError(source[index])}`;
+  }
   clipSummaryEl.textContent = summary;
   btnToggleAll.hidden = source.length < 2;
   btnToggleAll.textContent = source.every(isSelected)
@@ -762,16 +818,21 @@ function updatePending() {
 }
 
 function updateButtons() {
-  const source = activeClipSource();
+  const source = applyVisibleTimes(activeClipSource());
+  const ranges = source.map(clipRange);
+  const invalid = source.some((clip, i) => isSelected(clip) && !ranges[i]);
   const selectedCount = selectedClips(source).length;
   const mergeCount = clipsForMerge(source).length;
-  btnQueueEach.disabled = !pageUrl || selectedCount < 1;
-  btnQueueMerge.disabled = !pageUrl || mergeCount < 2;
-  btnQueueEach.textContent = t('popup.queueEach', { count: selectedCount });
-  btnQueueMerge.textContent = t('popup.queueMerge', { count: mergeCount });
+  btnQueueEach.disabled = sending || invalid || !pageUrl || selectedCount < 1;
+  btnQueueMerge.disabled = sending || invalid || !pageUrl || mergeCount < 2;
+  btnQueueEach.querySelector('span').textContent = t('popup.queueEach', { count: selectedCount });
+  btnQueueMerge.querySelector('span').textContent = t('popup.queueMerge', { count: mergeCount });
+  streamListEl.querySelectorAll('button').forEach((button) => {
+    button.disabled = sending || (invalid && button.classList.contains('with-clips'));
+  });
   actionsEl.hidden = !source.length;
   if (btnCopyClips) {
-    btnCopyClips.disabled = !source.length;
+    btnCopyClips.disabled = !source.length || ranges.includes(null);
   }
   clipTransferEl.hidden = !source.length && !clipboardCount;
   // Embed pages: no video in the top frame, so the page URL rarely works — favour the stream buttons.
@@ -783,7 +844,9 @@ function updateButtons() {
   nowTimeEl.textContent = nowSeconds != null ? formatClockTime(nowSeconds) : NO_TIME;
   hintTopEl.hidden = source.length > 0 || !!pendingStart;
   updatePending();
-  updateClipSummary(source);
+  updateClipRows(source, ranges);
+  updateTimeline(source, ranges);
+  updateClipSummary(source, ranges);
 }
 
 function applyFromState(state) {
@@ -806,6 +869,7 @@ async function refresh() {
 
   applyFromState(state);
   nowSeconds = state?.ok && Number.isFinite(state.currentTime) ? state.currentTime : null;
+  duration = Number.isFinite(state?.duration) ? state.duration : 0;
 
   if (state?.ok || pendingStart || clips.length) {
     btnStart.disabled = false;
@@ -832,77 +896,86 @@ async function showShortcuts() {
   }
 }
 
-btnStart?.addEventListener('mousedown', (e) => {
-  e.preventDefault();
+btnStart.addEventListener('click', () => {
   sendBg('markStart').then((res) => {
-    if (res?.ok) applyFromState(res);
-    else setStatus('popup.status.startFailed');
+    if (res?.ok) {
+      clearStatus();
+      applyFromState(res);
+    } else setStatus('popup.status.startFailed');
     updateButtons();
-  });
+  }).catch(showError);
 });
 
-btnEnd?.addEventListener('mousedown', (e) => {
-  e.preventDefault();
+btnEnd.addEventListener('click', () => {
   sendBg('markEnd').then((res) => {
     if (res?.ok) {
+      clearStatus();
       if (res.clip) clips.push(res.clip);
       pendingStart = null;
       applyFromState(res);
       if (pageKey) saveClipDraft(pageKey, clips);
+      renderClips();
+      clipListEl.scrollTop = clipListEl.scrollHeight;
+      renderStreams();
+    } else {
+      showError(clipTimeErrorMessage(res?.error));
     }
-    renderClips();
     updateButtons();
-  });
+  }).catch(showError);
 });
 
-btnCancelPending?.addEventListener('mousedown', (e) => {
-  e.preventDefault();
-  sendBg('clearPending').then(() => {
+btnCancelPending.addEventListener('click', () => {
+  sendBg('clearPending').then((result) => {
+    if (!result?.ok) return showError(result?.error || '?');
+    clearStatus();
     pendingStart = null;
     updateButtons();
-  });
+  }).catch(showError);
 });
 
-btnShowBar?.addEventListener('click', () => {
-  sendBg('showBar').then(() => setStatus('popup.status.barShown'));
+btnShowBar.addEventListener('click', () => {
+  sendBg('showBar').then((res) => {
+    setStatus(res?.ok ? 'popup.status.barShown' : 'popup.status.reloadExtension');
+  }).catch(showError);
 });
 
-btnQueueEach.addEventListener('click', () => sendQueue(false));
-btnQueueMerge.addEventListener('click', () => sendQueue(true));
+btnQueueEach.addEventListener('click', () => submit(() => sendQueue(false)));
+btnQueueMerge.addEventListener('click', () => submit(() => sendQueue(true)));
 
-function applyVisibleTimes(source) {
-  const next = (source || []).map((c) => ({ ...c }));
-  clipListEl.querySelectorAll(':scope > li').forEach((li, index) => {
-    const inputs = li.querySelectorAll('.clip-time-input');
-    const orig = source[index];
-    if (inputs.length < 2 || !orig) return;
-    const start = normalizeClockTime(inputs[0].value);
-    const end = normalizeClockTime(inputs[1].value);
-    if (!start || !end || parseClockTime(end) <= parseClockTime(start)) return;
-    if (start === orig.start && end === orig.end) return;
-    next[index] = { ...next[index], start, end };
-  });
-  return next;
+function readTimes(li) {
+  // parseClockTime also accepts partial numeric components, e.g. "1:23abc".
+  // Do not silently submit the previous value or truncate a malformed edit.
+  const read = ({ value }) => {
+    const text = value.trim();
+    if (!/^(?:\d+[hms]?|\d+(?::\d+){1,2}(?:\.\d+)?)$/i.test(text)) return null;
+    return normalizeClockTime(text);
+  };
+  const [start, end] = li.querySelectorAll('.clip-time-input');
+  return { start: read(start), end: read(end) };
 }
 
-async function persistTimeEdits(updated, previous) {
-  const tasks = [];
-  updated.forEach((clip, index) => {
-    const prev = previous[index];
-    if (!prev || (clip.start === prev.start && clip.end === prev.end)) return;
-    tasks.push(updateTabClipTimes(index, clip.start, clip.end));
+function applyVisibleTimes(source) {
+  return source.map((clip, index) => {
+    const li = clipListEl.children[index];
+    return li ? { ...clip, ...readTimes(li) } : clip;
   });
-  if (tasks.length) await Promise.all(tasks);
 }
 
 /** What the inputs show right now — not a stale copy from before the last blur. */
 async function clipsReadyToSend() {
+  await editQueue;
   const previous = activeClipSource().map((c) => ({ ...c }));
   const updated = applyVisibleTimes(previous);
-  await persistTimeEdits(updated, previous);
-  clips = updated.map((c) => ({ ...c }));
-  tabClips = clips.map((c) => ({ ...c }));
-  return clips;
+  for (const [index, clip] of updated.entries()) {
+    if (!clipRange(clip)) {
+      if (isSelected(clip)) throw new Error(timeError(clip));
+      continue;
+    }
+    if (clip.start !== previous[index].start || clip.end !== previous[index].end) {
+      await updateTabClipTimes(index, clip.start, clip.end);
+    }
+  }
+  return updated;
 }
 
 async function sendQueue(mergeClips) {
@@ -956,7 +1029,7 @@ async function boot() {
   fastTimer = setInterval(refreshFastServer, 5000);
 }
 
-boot();
+boot().catch(showError);
 
 window.addEventListener('unload', () => {
   if (pollTimer) clearInterval(pollTimer);

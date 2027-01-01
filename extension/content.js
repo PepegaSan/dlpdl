@@ -146,15 +146,7 @@ function handleInvalidExtensionContext() {
     clearInterval(syncIntervalId);
     syncIntervalId = null;
   }
-  stopBarTick();
-  if (overlayRoot) {
-    try {
-      overlayRoot.remove();
-    } catch {
-      /* ignore */
-    }
-    overlayRoot = null;
-  }
+  removeOverlay();
   if (!document.getElementById(RELOAD_HINT_ID)) {
     const hint = document.createElement('div');
     hint.id = RELOAD_HINT_ID;
@@ -238,7 +230,7 @@ function storageLocalRemove(keys) {
 }
 
 function barHiddenFromStorage(data) {
-  return !!(data?.[BAR_HIDDEN_KEY] || data?.metubeBarHidden);
+  return !!(data?.[BAR_HIDDEN_KEY] ?? data?.metubeBarHidden);
 }
 
 function safeVideoTime(video) {
@@ -356,7 +348,7 @@ function getActiveVideo() {
   try {
     candidates = Array.from(document.querySelectorAll('video')).filter((v) => {
       try {
-        return v.isConnected && v.readyState >= 1;
+        return v.isConnected && !v.hasAttribute('data-clip-direct-preview') && v.readyState >= 1;
       } catch {
         return false;
       }
@@ -384,6 +376,9 @@ function shouldShowBar() {
 let pendingStart = null;
 let overlayRoot = null;
 let sessionBarHidden = false;
+let barCollapsed = window.innerHeight < 200 || window.innerWidth < 300;
+let sending = false;
+let savingClip = false;
 /** @type {Record<string, { start: string, end: string }[]>} */
 const sessionClipsByKey = {};
 
@@ -501,6 +496,7 @@ async function setClipMergeIncludedAt(index, includeInMerge) {
   current[index] = { ...current[index], includeInMerge: !!includeInMerge };
   await persistClipsForKey(key, current);
   reportClipsToBackground();
+  updateOverlayUiNow();
   return { ok: true, clips: current, pageKey: key };
 }
 
@@ -547,18 +543,21 @@ function renderBar(clips) {
   const btnSend = overlayRoot.querySelector('[data-action="send"]');
   const pendingRow = overlayRoot.querySelector('[data-role="pending"]');
   if (!btnStart || !btnEnd || !btnSend || !pendingRow) return;
-  btnEnd.disabled = !pendingStart;
+  btnStart.disabled = savingClip;
+  btnEnd.disabled = !pendingStart || savingClip;
   // Highlight whichever marker comes next, like the popup.
   btnStart.classList.toggle('clip-direct-next', !pendingStart);
   btnEnd.classList.toggle('clip-direct-next', !!pendingStart);
   pendingRow.hidden = !pendingStart;
+  overlayRoot.classList.toggle('marking', !!pendingStart);
   const sendable = clips.filter(clipIsSendable).length;
   // No clips sends the whole video; clips that are all unchecked/invalid send nothing.
-  btnSend.textContent = clips.length
-    ? cdT('bar.sendClips', { count: sendable })
+  btnSend.querySelector('span').textContent = clips.length
+    ? cdT(sendable === 1 ? 'bar.sendClip' : 'bar.sendClips', { count: sendable })
     : cdT('bar.sendFull');
-  btnSend.disabled = clips.length > 0 && sendable === 0;
-  btnSend.title = btnSend.disabled ? cdT('bar.sendNoneTitle') : '';
+  const noneSelected = clips.length > 0 && sendable === 0;
+  btnSend.disabled = sending || savingClip || noneSelected;
+  btnSend.title = noneSelected ? cdT('bar.sendNoneTitle') : '';
   btnSend.classList.toggle('clip-direct-primary', sendable > 0);
   tickBar();
 }
@@ -581,7 +580,7 @@ function tickBar() {
 
 let barStatusTimer = null;
 
-/** tone: busy | ok | warn | error — ok messages fade after a few seconds. */
+/** Keep errors visible until the next action. */
 function setBarStatus(text, tone = '') {
   const el = overlayRoot?.querySelector('[data-role="status"]');
   if (!el) return;
@@ -589,7 +588,7 @@ function setBarStatus(text, tone = '') {
   el.textContent = text;
   el.hidden = !text;
   el.dataset.tone = tone;
-  if (tone === 'ok') {
+  if (tone === 'ok' || tone === 'warn') {
     barStatusTimer = setTimeout(() => setBarStatus(''), 5000);
   }
 }
@@ -599,6 +598,8 @@ function updateOverlayUiNow() {
 }
 
 function sendFromBar() {
+  sending = true;
+  updateOverlayUiNow();
   setBarStatus(cdT('bar.status.sending'), 'busy');
   return chrome.runtime.sendMessage({
     action: 'queueFromPage',
@@ -614,18 +615,20 @@ function sendFromBar() {
   }).catch((err) => {
     setBarStatus(cdT('bar.status.sendFailed', { error: err?.message || String(err) }), 'error');
     return { ok: false, error: String(err?.message || err) };
+  }).finally(() => {
+    sending = false;
+    updateOverlayUiNow();
   });
 }
 
-function applyBarI18n(bar) {
-  const start = bar.querySelector('[data-action="start"]');
-  const end = bar.querySelector('[data-action="end"]');
-  const clear = bar.querySelector('[data-action="clear"]');
-  const hide = bar.querySelector('[data-action="hide"]');
-  if (start) start.textContent = cdT('bar.start');
-  if (end) end.textContent = cdT('bar.end');
-  if (clear) clear.textContent = cdT('bar.cancel');
-  if (hide) hide.title = cdT('bar.hideTitle');
+function setBarCollapsed(collapsed) {
+  barCollapsed = collapsed;
+  if (!overlayRoot) return;
+  overlayRoot.classList.toggle('collapsed', collapsed);
+  const toggle = overlayRoot.querySelector('[data-action="toggle"]');
+  toggle.title = cdT(collapsed ? 'bar.expandTitle' : 'bar.collapseTitle');
+  toggle.setAttribute('aria-label', toggle.title);
+  toggle.setAttribute('aria-expanded', String(!collapsed));
 }
 
 function doMarkStart() {
@@ -633,6 +636,7 @@ function doMarkStart() {
   if (!video) {
     return Promise.resolve({ ok: false, error: 'no_video' });
   }
+  if (!sending) setBarStatus('');
   pendingStart = formatClockTime(safeVideoTime(video));
   updateOverlayUiNow();
   return savePendingToStorage(pendingStart).then(() => {
@@ -658,25 +662,32 @@ function doMarkEnd() {
     }
     const end = formatClockTime(safeVideoTime(video));
     const clip = { start, end, includeInMerge: true };
+    if (!clipIsSendable(clip)) {
+      setBarStatus(cdT('popup.clip.endBeforeStart'), 'warn');
+      return { ok: false, error: 'end_before_start', pendingStart: start };
+    }
+    if (!sending) setBarStatus('');
+    savingClip = true;
     pendingStart = null;
     updateOverlayUiNow();
     return savePendingToStorage(null)
       .then(() => appendClip(clip))
-      .then((clips) => {
+      .then((clips) => ({
+        ok: true,
+        clip,
+        clips,
+        pageUrl: submitUrlForHref(location.href),
+        pageKey: storageKey(),
+      }))
+      .finally(() => {
+        savingClip = false;
         updateOverlayUiNow();
-        syncOverlayState();
-        return {
-          ok: true,
-          clip,
-          clips,
-          pageUrl: submitUrlForHref(location.href),
-          pageKey: storageKey(),
-        };
       });
   });
 }
 
 function doClearPending() {
+  if (!sending) setBarStatus('');
   pendingStart = null;
   updateOverlayUiNow();
   return savePendingToStorage(null).then(() => {
@@ -714,253 +725,246 @@ function getVideoStateResponse() {
   });
 }
 
-function injectOverlayStyles() {
-  if (document.getElementById('clip-direct-clip-bar-style')) return;
+function injectOverlayStyles(shadow) {
+  // Keep the controls independent of the host player's button and SVG styles.
   const style = document.createElement('style');
-  style.id = 'clip-direct-clip-bar-style';
-  // Colours follow the popup's dark theme — the bar always sits on top of video.
   style.textContent = `
-    #clip-direct-clip-bar {
-      position: fixed;
-      left: 12px;
-      top: 12px;
-      z-index: 2147483647;
-      isolation: isolate;
-      display: flex;
-      flex-direction: column;
+    :host {
+      all: initial !important;
+      position: fixed !important;
+      inset: 12px auto auto 12px !important;
+      z-index: 2147483647 !important;
+      direction: ltr !important;
+      color-scheme: dark !important;
+    }
+    * { box-sizing: border-box; }
+    [hidden], .collapsed > :not([data-action="toggle"]) { display: none !important; }
+    .bar {
+      display: grid;
+      grid-template-columns: auto 1fr 1fr 1.95fr auto;
+      grid-template-areas: "clock start end send hide";
+      align-items: center;
       gap: 6px;
-      width: 248px;
-      max-width: min(248px, calc(100vw - 24px));
-      box-sizing: border-box;
-      margin: 0;
-      padding: 8px;
-      border: 1px solid #33383f;
-      border-radius: 8px;
-      background: rgba(30, 33, 38, 0.94);
-      color: #e8eaed;
-      font: 12px/1.3 system-ui, sans-serif;
-      text-align: left;
-      box-shadow: 0 4px 20px rgba(0,0,0,0.45);
-      pointer-events: auto;
+      width: 478px;
+      max-height: calc(100dvh - 24px);
+      overflow: auto;
+      scrollbar-width: thin;
+      padding: 6px;
+      background: rgba(13,16,22,.96);
+      border: 1px solid #354050;
+      border-radius: 13px;
+      color: #f2f5fa;
+      box-shadow: 0 4px 18px #0005, 0 1px 3px #0004;
+      font: 12px/1.35 "Segoe UI", system-ui, sans-serif;
+      font-variant-numeric: tabular-nums;
       user-select: none;
     }
-    #clip-direct-clip-bar * {
-      box-sizing: border-box;
-    }
-    #clip-direct-clip-bar [hidden] {
-      display: none !important;
-    }
-    #clip-direct-clip-bar button {
+    button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 32px;
+      padding: 4px 7px;
       cursor: pointer;
-      margin: 0;
-      border: 1px solid #464c55;
-      border-radius: 6px;
-      padding: 6px 10px;
-      background: #272b31;
-      color: #e8eaed;
+      border-radius: 7px;
+      border: 1px solid #313b4b;
+      background: #1b212c;
+      color: inherit;
       font: inherit;
       font-weight: 600;
-      pointer-events: auto;
-      position: relative;
-      z-index: 1;
     }
-    #clip-direct-clip-bar button:hover:not(:disabled) {
-      border-color: #9aa2ad;
+    svg { flex: none; }
+    button:hover:enabled { background: #263040; border-color: #536073; }
+    button:disabled { opacity: .48; cursor: not-allowed; }
+    button:focus-visible { outline: 2px solid #f2f5fa; outline-offset: 1px; }
+    [data-action="start"] { grid-area: start; }
+    [data-action="end"] { grid-area: end; }
+    [data-action="send"] { grid-area: send; }
+    .clip-direct-next {
+      background: #17362f;
+      border-color: #31735f;
+      color: #78f3d0;
     }
-    #clip-direct-clip-bar button:disabled {
-      opacity: 0.45;
-      cursor: not-allowed;
+    .clip-direct-next:hover:enabled { background: #21483e; border-color: #55e4bd; }
+    .marking .clip-direct-next, .clip-direct-primary {
+      background: #55e4bd;
+      border-color: transparent;
+      color: #0d181b;
     }
-    #clip-direct-clip-bar button.clip-direct-next,
-    #clip-direct-clip-bar button.clip-direct-primary {
-      background: #4b83f0;
-      border-color: #4b83f0;
-      color: #fff;
+    .marking .clip-direct-next:hover:enabled, .clip-direct-primary:hover:enabled {
+      background: #81efd1;
+      border-color: transparent;
     }
-    #clip-direct-clip-bar button.clip-direct-next:hover:not(:disabled),
-    #clip-direct-clip-bar button.clip-direct-primary:hover:not(:disabled) {
-      background: #6595f3;
-      border-color: #6595f3;
+    .quiet {
+      background: transparent;
+      border-color: transparent;
+      color: #a2adbe;
+      min-height: 26px;
+      padding: 4px;
     }
-    #clip-direct-clip-bar .clip-direct-head {
-      display: flex;
-      align-items: center;
-      gap: 6px;
+    .quiet:hover:enabled { color: #f2f5fa; border-color: transparent; }
+    [data-action="hide"] { grid-area: hide; }
+    [data-action="toggle"] { grid-area: clock; min-height: 32px; justify-self: start; }
+    [data-role="now"] { min-width: 46px; color: #f2f5fa; font-size: 13px; }
+    .marking [data-role="now"] { color: #55e4bd; }
+    .bar.collapsed {
+      grid-template-areas: "clock";
+      grid-template-columns: auto;
+      padding: 2px;
+      width: max-content;
+      border-radius: 10px;
     }
-    #clip-direct-clip-bar .clip-direct-title {
-      flex: 1;
-      color: #9aa2ad;
-      font-size: 10px;
-      font-weight: 650;
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
-    }
-    #clip-direct-clip-bar .clip-direct-now {
-      font-size: 14px;
-      font-weight: 600;
-      font-variant-numeric: tabular-nums;
-    }
-    #clip-direct-clip-bar button.clip-direct-hide {
-      width: 20px;
-      height: 20px;
-      padding: 0;
-      border: 0;
-      background: none;
-      color: #9aa2ad;
-      font-size: 11px;
-      font-weight: 400;
-      line-height: 20px;
-    }
-    #clip-direct-clip-bar button.clip-direct-hide:hover {
-      background: #33383f;
-      color: #e8eaed;
-    }
-    #clip-direct-clip-bar .clip-direct-marks {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 6px;
-    }
-    #clip-direct-clip-bar .clip-direct-pending {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      padding: 5px 7px;
-      border-radius: 6px;
-      background: #3a2d17;
-      color: #e0a347;
-    }
-    #clip-direct-clip-bar .clip-direct-dot {
-      flex-shrink: 0;
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: #e0a347;
-      animation: clip-direct-pulse 1.4s ease-in-out infinite;
-    }
-    @keyframes clip-direct-pulse {
-      50% { opacity: 0.3; }
-    }
-    #clip-direct-clip-bar .clip-direct-pending-text {
-      flex: 1;
-      min-width: 0;
-      font-variant-numeric: tabular-nums;
-    }
-    #clip-direct-clip-bar button.clip-direct-link {
-      padding: 0 2px;
-      border: 0;
-      background: none;
-      color: inherit;
-      font-size: 11px;
-      font-weight: 400;
-      text-decoration: underline;
-    }
-    #clip-direct-clip-bar .clip-direct-status {
-      max-height: 7.5em;
-      overflow-y: auto;
-      padding: 5px 7px;
-      border-radius: 6px;
-      background: #272b31;
-      color: #9aa2ad;
-      line-height: 1.25;
+    .collapsed .chevron { transform: rotate(180deg); }
+    .pending, .status {
+      grid-column: 1 / -1;
+      border-radius: 7px;
+      padding: 6px 9px;
       overflow-wrap: anywhere;
     }
-    #clip-direct-clip-bar .clip-direct-status[data-tone="busy"] {
+    .pending {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding-block: 1px;
+      padding-right: 3px;
+      background: #162a28;
+      color: #8df1d5;
+    }
+    .pending::before {
+      content: '';
+      width: 6px;
+      height: 6px;
+      flex: none;
+      border-radius: 50%;
+      background: #55e4bd;
+    }
+    [data-action="clear"] { margin-left: auto; color: #c3d9d4; }
+    .status {
+      max-height: 7em;
+      overflow-y: auto;
       background: #1f2c44;
-      color: #8fb2f7;
+      color: #bdceff;
+      user-select: text;
     }
-    #clip-direct-clip-bar .clip-direct-status[data-tone="ok"] {
-      background: #1a3125;
-      color: #5fd08b;
+    .status[data-tone="ok"] { background: #162a28; color: #8df1d5; }
+    .status[data-tone="warn"] { background: #392d1e; color: #f4c783; }
+    .status[data-tone="error"] { background: #3a2028; color: #ffabb7; }
+    @media (max-width: 509px) {
+      :host { inset: 6px auto auto 6px !important; }
+      .bar {
+        grid-template-areas: "clock hide" "start end" "send send";
+        grid-template-columns: 1fr 1fr;
+        width: min(226px, calc(100vw - 12px));
+        max-height: calc(100dvh - 12px);
+        gap: 4px;
+      }
+      button, [data-action="toggle"] { min-height: 28px; }
+      [data-action="hide"] { justify-self: end; }
+      [data-action="clear"] span { display: none; }
+      .pending { font-size: 11px; }
     }
-    #clip-direct-clip-bar .clip-direct-status[data-tone="warn"] {
-      background: #3a2d17;
-      color: #e0a347;
-    }
-    #clip-direct-clip-bar .clip-direct-status[data-tone="error"] {
-      background: #3d1f20;
-      color: #f06464;
+    @media (max-width: 509px) and (max-height: 160px) {
+      .bar { padding: 4px; gap: 3px; }
+      button, button.quiet, [data-action="toggle"] { min-height: 24px; padding-block: 1px; }
+      .pending { padding-block: 0; }
     }
   `;
-  (document.head || document.documentElement).appendChild(style);
+  shadow.appendChild(style);
 }
 
-function stopBarTick() {
-  if (barTickId != null) {
-    clearInterval(barTickId);
-    barTickId = null;
-  }
+function removeOverlay() {
+  clearInterval(barTickId);
+  barTickId = null;
+  clearTimeout(barStatusTimer);
+  overlayRoot?.getRootNode().host?.remove();
+  overlayRoot = null;
 }
 
 function ensureOverlay() {
-  if (overlayRoot || !shouldShowBar()) return;
-  injectOverlayStyles();
+  if (overlayRoot || sessionBarHidden || !shouldShowBar()) return;
+  const host = document.createElement('div');
+  host.id = 'clip-direct-clip-bar';
+  const shadow = host.attachShadow({ mode: 'open' });
+  injectOverlayStyles(shadow);
   const bar = document.createElement('div');
-  bar.id = 'clip-direct-clip-bar';
+  bar.className = 'bar';
+  bar.setAttribute('role', 'group');
+  bar.setAttribute('aria-label', 'Clip-Direct');
+  const icon = (path, cls = '') => `<svg width="15" height="15" viewBox="0 0 24 24"
+    class="${cls}" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"
+    stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>`;
   bar.innerHTML = `
-    <div class="clip-direct-head">
-      <span class="clip-direct-title">Clip-Direct</span>
-      <span class="clip-direct-now" data-role="now">--:--</span>
-      <button type="button" class="clip-direct-hide" data-action="hide" title="">✕</button>
+    <button type="button" class="quiet" data-action="toggle">
+      <svg viewBox="0 0 40 40" width="21" height="21" aria-hidden="true">
+        <rect x="1" y="1" width="38" height="38" rx="11" fill="#55e4bd"/>
+        <path d="M14 10H9v20h5m12-20h5v20h-5" fill="none" stroke="#0d181b"
+          stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M16 14.8q0-1.6 1.4-.8l8.4 5.1q1.4.9 0 1.8L17.4 26q-1.4.8-1.4-.8z" fill="#0d181b"/>
+      </svg>
+      <span data-role="now">--:--</span>${icon('m6 15 6-6 6 6', 'chevron')}
+    </button>
+    <button type="button" data-action="start" disabled>
+      ${icon('M9 4H5v16h4m3-13 7 5-7 5Z')}<span></span>
+    </button>
+    <button type="button" data-action="end" disabled>
+      ${icon('M15 4h4v16h-4M5 7l7 5-7 5Z')}<span></span>
+    </button>
+    <button type="button" data-action="send" disabled>
+      ${icon('m21 3-7 18-3-8-8-3 18-7Zm0 0L11 13')}<span></span>
+    </button>
+    <button type="button" class="quiet" data-action="hide">${icon('m6 6 12 12M6 18 18 6')}</button>
+    <div class="pending" data-role="pending" hidden>
+      <span data-role="pending-text"></span>
+      <button type="button" class="quiet" data-action="clear">
+        ${icon('M9 4 4 9l5 5M4 9h10a5.5 5.5 0 0 1 0 11h-4')}<span></span>
+      </button>
     </div>
-    <div class="clip-direct-marks">
-      <button type="button" data-action="start"></button>
-      <button type="button" data-action="end" disabled></button>
-    </div>
-    <div class="clip-direct-pending" data-role="pending" hidden>
-      <span class="clip-direct-dot"></span>
-      <span class="clip-direct-pending-text" data-role="pending-text"></span>
-      <button type="button" class="clip-direct-link" data-action="clear"></button>
-    </div>
-    <button type="button" data-action="send"></button>
-    <div class="clip-direct-status" data-role="status" hidden></div>
+    <div class="status" data-role="status" role="status" hidden></div>
   `;
-  applyBarI18n(bar);
-
-  function bindBarButton(selector, handler) {
-    const btn = bar.querySelector(selector);
+  for (const [action, key] of Object.entries({ start: 'bar.start', end: 'bar.end', clear: 'bar.cancel', hide: 'bar.hideTitle' })) {
+    const button = bar.querySelector(`[data-action="${action}"]`);
+    const label = button.querySelector('span');
+    if (label) label.textContent = cdT(key);
+    if (action === 'hide' || action === 'clear') {
+      button.title = cdT(key);
+      button.setAttribute('aria-label', button.title);
+    }
+  }
+  function bindBarButton(action, handler) {
+    const btn = bar.querySelector(`[data-action="${action}"]`);
     let busy = false;
-    btn.addEventListener(
-      'click',
-      (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        if (busy) return;
-        busy = true;
-        Promise.resolve(handler(e)).finally(() => {
-          busy = false;
-        });
-      },
-      true,
-    );
+    btn.addEventListener('click', async (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (busy) return;
+      busy = true;
+      try {
+        const result = await handler();
+        if (result?.error === 'no_video') setBarStatus(cdT('bar.status.videoNotReady'), 'warn');
+      } catch {
+        if (!handleInvalidExtensionContext()) setBarStatus(cdT('bar.status.videoNotReady'), 'warn');
+      } finally {
+        busy = false;
+      }
+    });
   }
 
-  bindBarButton('[data-action="start"]', () => {
-    setBarStatus('');
-    doMarkStart().catch(() => updateOverlayUiNow());
-  });
-
-  bindBarButton('[data-action="end"]', () => {
-    setBarStatus('');
-    doMarkEnd().catch(() => updateOverlayUiNow());
-  });
-
-  bindBarButton('[data-action="clear"]', () => {
-    doClearPending().catch(() => updateOverlayUiNow());
-  });
-
-  bindBarButton('[data-action="send"]', () => sendFromBar());
-
-  bindBarButton('[data-action="hide"]', () => {
+  bindBarButton('toggle', () => setBarCollapsed(!barCollapsed));
+  bindBarButton('start', doMarkStart);
+  bindBarButton('end', doMarkEnd);
+  bindBarButton('clear', doClearPending);
+  bindBarButton('send', sendFromBar);
+  bindBarButton('hide', () => {
     sessionBarHidden = true;
-    stopBarTick();
-    bar.remove();
-    overlayRoot = null;
-    storageLocalSet({ [BAR_HIDDEN_KEY]: true });
+    removeOverlay();
+    return storageLocalSet({ [BAR_HIDDEN_KEY]: true });
   });
 
-  document.documentElement.appendChild(bar);
+  shadow.appendChild(bar);
+  document.documentElement.appendChild(host);
   overlayRoot = bar;
+  setBarCollapsed(barCollapsed);
   barTickId = setInterval(tickBar, 500);
   syncOverlayState();
 }
@@ -1075,6 +1079,21 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
 
+  // The popup broadcasts to every frame, including a previously collapsed player.
+  if (msg?.action === 'showBar' && !handleInvalidExtensionContext()) {
+    sessionBarHidden = false;
+    setBarCollapsed(false);
+    if (!IS_TOP_FRAME) {
+      ensureOverlay();
+      return false;
+    }
+    storageLocalSet({ [BAR_HIDDEN_KEY]: false }).then(() => {
+      ensureOverlay();
+      sendResponse({ ok: true });
+    });
+    return true;
+  }
+
   // Popup RPC is answered only by the top frame
   // (which now also run this script via all_frames) never clobber the
   // response on normal sites. Iframes still show their own clip bar and
@@ -1106,13 +1125,6 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     doClearPending().then(sendResponse, (err) => sendResponse(failResponse(err)));
     return true;
   }
-  if (msg?.action === 'showBar') {
-    storageLocalSet({ [BAR_HIDDEN_KEY]: false }).then(() => {
-      initBar();
-      sendResponse({ ok: true });
-    });
-    return true;
-  }
   return false;
 });
 
@@ -1124,7 +1136,8 @@ syncIntervalId = setInterval(() => {
   if (handleInvalidExtensionContext()) {
     return;
   }
-  if (!overlayRoot && shouldShowBar()) {
+  if (overlayRoot && !overlayRoot.isConnected) removeOverlay();
+  if (!overlayRoot && !sessionBarHidden && shouldShowBar()) {
     storageLocalGet([BAR_HIDDEN_KEY, 'metubeBarHidden']).then((d) => {
       if (!barHiddenFromStorage(d)) ensureOverlay();
     });

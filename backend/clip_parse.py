@@ -1,5 +1,6 @@
 """Parse clip timestamps from API / extension payloads."""
 
+import math
 import re
 from dataclasses import dataclass
 from typing import Optional
@@ -83,19 +84,21 @@ def validate_job_media_url(url: str) -> None:
 
 def _parse_clock_timestamp(s: str) -> float:
     parts = s.strip().split(':')
-    nums = [float(p) for p in parts]
-    if len(nums) == 2:
-        return nums[0] * 60 + nums[1]
-    if len(nums) == 3:
-        return nums[0] * 3600 + nums[1] * 60 + nums[2]
-    raise ClipParseError('invalid clock format')
+    if len(parts) not in (2, 3) or not all(re.fullmatch(r'\d+(?:\.\d+)?', p) for p in parts):
+        raise ClipParseError('invalid clock format')
+    total = 0.0
+    for part in parts:
+        total = total * 60 + float(part)
+    if not math.isfinite(total):
+        raise ClipParseError('invalid clock format')
+    return total
 
 
 def _parse_youtube_t_compact(s: str) -> float | None:
     m = re.fullmatch(r'(\d+)([hms])?', s.strip().lower())
     if not m:
         return None
-    n = int(m.group(1))
+    n = float(m.group(1))
     unit = m.group(2) or 's'
     if unit == 'h':
         return float(n * 3600)
@@ -108,16 +111,20 @@ def parse_clip_timestamp(value) -> float:
     if isinstance(value, bool):
         raise ClipParseError('clip timestamp must be a number or string')
     if isinstance(value, (int, float)):
-        if value < 0:
-            raise ClipParseError('clip timestamp must be non-negative')
-        return float(value)
+        try:
+            seconds = float(value)
+        except OverflowError as exc:
+            raise ClipParseError('clip timestamp is too large') from exc
+        if seconds < 0 or not math.isfinite(seconds):
+            raise ClipParseError('clip timestamp must be finite and non-negative')
+        return seconds
     s = str(value).strip()
     if not s:
         raise ClipParseError('clip timestamp cannot be empty')
     if ':' in s:
         return _parse_clock_timestamp(s)
     compact = _parse_youtube_t_compact(s)
-    if compact is not None:
+    if compact is not None and math.isfinite(compact):
         return compact
     raise ClipParseError('invalid clip timestamp format')
 

@@ -47,6 +47,11 @@ export function t(key, params) {
 }
 
 export function applyUiI18n(root = document) {
+  root.querySelectorAll('[data-label]').forEach((el) => {
+    const text = t(el.dataset.label);
+    el.setAttribute('aria-label', text);
+    el.title = text;
+  });
   root.querySelectorAll('[data-i18n]').forEach((el) => {
     const key = el.getAttribute('data-i18n');
     const attr = el.getAttribute('data-i18n-attr');

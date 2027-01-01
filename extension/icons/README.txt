@@ -1,1 +1,1 @@
-Optional: place icon16.png, icon48.png, icon128.png here and reference them in manifest.json.
+mark.svg is the source for the extension icons. Export it at 16, 32, 48 and 128 px for manifest.json.
