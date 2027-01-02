@@ -43,6 +43,7 @@ from .hls_clipper import (
     run_ffmpeg_with_progress,
     set_cancel_token,
     trim_media_to_duration,
+    video_track_problem,
 )
 from .clip_parse import IngestPart
 from .diagnostics import (
@@ -99,6 +100,11 @@ class JobSpec:
     clip_index: Optional[int] = None
     clip_count: Optional[int] = None
     save_target: str = 'browser'
+    download_type: str = 'video'
+
+    def output_problem(self, path: str) -> str:
+        # A requested audio rendition is valid, including for browser HLS.
+        return '' if self.download_type == 'audio' else video_track_problem(path)
 
 
 @dataclass
@@ -202,6 +208,7 @@ class JobRunner:
             'url': j.spec.url,
             'page_title': j.spec.page_title,
             'save_target': j.spec.save_target,
+            'download_type': j.spec.download_type,
             'status': j.status,
             'msg': j.msg,
             'filename': j.filename,
@@ -416,6 +423,9 @@ class JobRunner:
             pass
         if not ok:
             return False, f'Teil {i + 1}: {detail}'
+        # A valid first part can mask a later audio-only part during concat.
+        if problem := spec.output_problem(mp4_i):
+            return False, f'Teil {i + 1}: {problem}'
         if (
             spec.clip_encode_mode == 'exact'
             and i < len(ranges)
@@ -548,6 +558,10 @@ class JobRunner:
                 )
             else:
                 ok, detail = remux_browser_payload(raw_path, out_mp4)
+                # Check before re-encoding too, while the source stream types are intact.
+                if ok and (spec.clip_encode_mode == 'exact' or spec.post_render):
+                    if problem := spec.output_problem(out_mp4):
+                        ok, detail = False, problem
                 if ok:
                     ok, detail = self._maybe_exact_trim_browser(
                         job_id, spec, out_mp4, timeline_start, detail,
@@ -593,6 +607,11 @@ class JobRunner:
                 log.warning('job %s: %s', job_id, d2)
 
         raise_if_cancelled()
+        # Verify the actual result even after an exact trim, merge or rerender.
+        if problem := spec.output_problem(out_mp4):
+            self.fail_job(job_id, problem)
+            _remove_quiet(out_mp4)
+            return False, problem
         size = os.path.getsize(out_mp4) if os.path.isfile(out_mp4) else None
         self._update(
             job_id,
@@ -671,6 +690,7 @@ class JobRunner:
             'page_url': redact_url(spec.page_url) if spec.page_url else '',
             'clip_ranges': spec.clip_ranges or [[spec.clip_start, spec.clip_end]],
             'encode_mode': spec.clip_encode_mode,
+            'download_type': spec.download_type,
             'browser_fetch': j.browser_fetch,
             'header_names': sorted((spec.ytdl_opts.get('http_headers') or {}).keys()),
             **j.diag.to_dict(),
@@ -1081,7 +1101,7 @@ class _DownloadWorker:
         else:
             code = self._single_or_clip(ytdl_params)
         self._ensure_finished(code)
-        return code
+        return 1 if self._last_error else code
 
     def _mark_finished(self, filepath: str, msg: str = 'Done') -> None:
         if self._reported_finished or not filepath:
@@ -1108,8 +1128,11 @@ class _DownloadWorker:
             ok, detail = finalize_mp4_for_editor(filepath)
             if not ok:
                 log.warning('job %s: %s', self.job_id, detail)
-        self._result_file = filepath
         self._reported_finished = True
+        if problem := self.spec.output_problem(filepath):
+            self._fail(problem)
+            return
+        self._result_file = filepath
         self._put({
             'status': 'finished',
             'filename': os.path.basename(filepath),
@@ -1183,10 +1206,13 @@ class _DownloadWorker:
             )
             if not produced or not os.path.isfile(produced):
                 return False, detail or 'Smart-Clip failed'
+            # Keep invalid HLS clips inside the job's scratch directory.
+            if problem := self.spec.output_problem(produced):
+                return False, problem
             final = self._final_clip_output_path()
             if os.path.abspath(produced) != os.path.abspath(final):
                 if os.path.exists(final):
-                    os.remove(final)
+                    return False, 'Die Zieldatei existiert bereits. Bitte erneut senden.'
                 shutil.move(produced, final)
             self._mark_finished(final, msg=f'Done ({detail}, {self.spec.clip_encode_mode})')
             return True, detail
@@ -1385,6 +1411,8 @@ class _DownloadWorker:
                 if produced is None:
                     part_msg = detail or 'unbekannt'
                     return self._fail(f'Teil {i + 1}/{total_parts} fehlgeschlagen: {part_msg}')
+                if problem := self.spec.output_problem(produced):
+                    return self._fail(f'Teil {i + 1}/{total_parts}: {problem}')
                 part_paths.append(produced)
                 if hls and i + 1 < total_parts:
                     time.sleep(2.0)

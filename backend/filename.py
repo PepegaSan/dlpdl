@@ -105,10 +105,11 @@ def allocate_unique_stem(base_dir: str, stem: str) -> str:
         stem = 'clip'
     with _reserve_lock:
         existing = os.listdir(base_dir) if os.path.isdir(base_dir) else []
+        directory_key = os.path.normcase(os.path.abspath(base_dir))
         reserved_here = [
             os.path.basename(key)
             for key in _reserved
-            if os.path.dirname(key) == os.path.normcase(os.path.abspath(base_dir))
+            if os.path.dirname(key) == directory_key
         ]
         taken = existing + reserved_here
         candidate = stem
@@ -126,13 +127,11 @@ def release_stem(base_dir: str, stem: str) -> None:
 
 
 def _stem_conflict(filenames: list[str], stem: str) -> bool:
-    prefix = stem + '.'
-    alt = stem + '-'
+    # Match _reserve_key on Windows while keeping the original title on disk.
+    stem = os.path.normcase(stem)
+    prefixes = (stem + '.', stem + '-')
     for name in filenames:
-        if name == stem:
-            return True
-        if name.startswith(prefix):
-            return True
-        if name.startswith(alt):
+        name = os.path.normcase(name)
+        if name == stem or name.startswith(prefixes):
             return True
     return False

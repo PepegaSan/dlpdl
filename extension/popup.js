@@ -1,5 +1,6 @@
 import { applyI18n, initI18n, t } from './lib/i18n.js';
 import { clipsForMerge, selectedClips } from './lib/jobs-client.js';
+import { companionAudio, playlistRole } from './lib/media-sniffer.js';
 import { openClipDirectUi } from './lib/open-ui.js';
 import { formatClockTime, normalizeClockTime, parseClockTime } from './lib/format-time.js';
 import { serverReachable } from './lib/server-select.js';
@@ -61,6 +62,7 @@ let editing = 0;
 let editQueue = Promise.resolve();
 let activeTabId = null;
 let streams = [];
+let audioMode = false;
 let sourceRevision = 0;
 let scanning = false;
 let pollTimer = null;
@@ -560,7 +562,15 @@ function streamButton(className, label, title, onClick) {
 }
 
 function sourceKind(stream) {
-  if (stream.kind === 'hls') return /\.m3u(?:[?#]|$)/i.test(stream.url) ? 'M3U' : 'M3U8';
+  const role = playlistRole(stream);
+  if (role === 'audio') return t('popup.track.audio');
+  if (stream.kind === 'hls') {
+    const format = /\.m3u(?:[?#]|$)/i.test(stream.url) ? 'M3U' : 'M3U8';
+    if (role === 'master') return 'Master · ' + format;
+    if (role === 'combined' || companionAudio(stream, streams)) return t('popup.track.both') + ' · ' + format;
+    if (role === 'video') return t('popup.track.video') + ' · ' + format;
+    return format;
+  }
   return (stream.kind === 'file' && new URL(stream.url).pathname.match(/\.(mp4|webm|mov|mkv)$/i)?.[1]
     || stream.kind || 'media').toUpperCase();
 }
@@ -573,8 +583,10 @@ function showSourceChoice() {
 }
 
 function renderSourceChoices() {
-  sourceCount.textContent = String(streams.length);
-  emptySources.hidden = streams.length > 0;
+  const available = streams.filter((s) => audioMode || playlistRole(s) !== 'audio');
+  sourceCount.textContent = String(available.length);
+  emptySources.hidden = available.length > 0;
+  emptySources.textContent = t(streams.length ? 'error.audioOnlySource' : 'popup.emptySources');
   const options = [new Option(t('popup.autoSource'), '')];
   const labels = new Map();
   for (const stream of streams) {
@@ -587,10 +599,12 @@ function renderSourceChoices() {
     const label = [sourceKind(stream) + hint, resolution, path, url.host].filter(Boolean).join(' · ');
     const count = (labels.get(label) || 0) + 1;
     labels.set(label, count);
-    options.push(new Option(count > 1 ? label + ' (' + count + ')' : label, stream.url));
+    const option = new Option(count > 1 ? label + ' (' + count + ')' : label, stream.url);
+    option.disabled = !audioMode && playlistRole(stream) === 'audio';
+    options.push(option);
   }
   downloadSource.replaceChildren(...options);
-  downloadSource.value = streams.find((s) => s.selected)?.url || '';
+  downloadSource.value = available.find((s) => s.selected)?.url || '';
   showSourceChoice();
 }
 
@@ -643,7 +657,8 @@ function renderStreams() {
     const head = document.createElement('div');
     head.className = 'stream-head';
     const kind = document.createElement('span');
-    kind.className = `stream-kind ${stream.kind || ''}`;
+    const audio = playlistRole(stream) === 'audio';
+    kind.className = `stream-kind ${audio ? 'audio' : stream.kind || ''}`;
     kind.textContent = sourceKind(stream);
     const fileSpan = document.createElement('span');
     fileSpan.className = 'stream-file';
@@ -656,6 +671,13 @@ function renderStreams() {
     meta.className = 'stream-meta';
     meta.textContent = host ? `${host} · ${refererLabel(stream)}` : refererLabel(stream);
     meta.title = meta.textContent;
+
+    if (audio && !audioMode) {
+      meta.textContent = t('popup.track.disabled');
+      li.append(head, meta);
+      streamListEl.appendChild(li);
+      return;
+    }
 
     const btnGroup = document.createElement('div');
     btnGroup.className = 'stream-btns';
@@ -711,7 +733,13 @@ async function refreshStreams(scan = false) {
   ]);
   if (streamRes?.ok === false) throw new Error(streamRes.error || t('error.sourceUnavailable'));
   const nextStreams = Array.isArray(streamRes?.streams) ? streamRes.streams : [];
-  nextStreams.sort((a, b) => Number(b.kind === 'hls') - Number(a.kind === 'hls'));
+  const rank = (s) => {
+    const role = playlistRole(s);
+    if (role === 'audio') return audioMode ? 0 : 4;
+    if (role === 'master') return 1;
+    return s.kind === 'hls' ? 2 : 3;
+  };
+  nextStreams.sort((a, b) => rank(a) - rank(b));
   const nextClips = Array.isArray(clipsRes?.tabClips?.clips) ? clipsRes.tabClips.clips : [];
   const cbRes = await sendBg('getClipClipboard');
   if (revision !== sourceRevision) return;
@@ -1115,6 +1143,7 @@ async function sendQueue(mergeClips) {
 
 async function boot() {
   await initI18n();
+  audioMode = (await loadSettings()).downloadType === 'audio';
   applyI18n();
   void showShortcuts();
   await refreshClipboardUi();

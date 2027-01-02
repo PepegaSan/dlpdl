@@ -11,6 +11,9 @@ This document records flows that were fixed during development so they are not a
 | **Embed / iframe hosters** (StreamSB, Streamtape, …) | Mark times in iframe bar → popup → **Mit Schnitt** on a **detected stream** | Page URL is not downloadable; need `.m3u8` + Referer from sniffer |
 | **Automatic** on known players and `/e/<12-character ID>` pages | Use the active video or a detected stream | If the source is missing, prompt for playback and rescan before creating a job |
 | **Download source** | Select a playlist or media file in the popup for the current tab | The choice takes priority for both clip buttons and the video toolbar. Clear the list, switch to Automatic or reload the page to reset it. |
+| **Split HLS tracks** | Prefer the master playlist. A separate audio rendition such as `index-a1.m3u8` is disabled for video jobs. | Browser downloads follow the master's audio group. With only named sibling playlists, pair an unambiguous audio rendition from the same directory and tab with its video. |
+
+The server checks video outputs with ffprobe before marking them ready. Cover art does not count as a video stream. Explicit audio jobs skip this check. Opening or reopening the web preview starts muted. Closing it pauses playback and releases the file.
 
 The sniffer uses `onBeforeSendHeaders` for the actual Referer and `onHeadersReceived` for media types. Rescanning also checks video elements and resource timing entries in each frame. Clear the session on main frame navigation and tab closure. Clearing it on every `tabs.onUpdated` event broke detection.
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.2
+
+- Prefer HLS master playlists and disable standalone audio tracks for video jobs. If only a named video and its matching audio playlist are available, the browser can combine them.
+- Verify that video output contains a video stream before reporting success, including individual merge parts. Explicit audio downloads remain available.
+- Start every preview muted and stop playback when it closes.
+- Keep simultaneous Windows downloads of the same title in separate files.
+
 ## 1.4.1 (extension)
 
 - Added a visible download source selector and a rescan button. A choice applies to the popup and video toolbar in that tab.

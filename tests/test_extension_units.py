@@ -77,6 +77,53 @@ console.log(JSON.stringify({
     }
 
 
+def test_automatic_video_choice_ignores_the_order_of_hls_tracks_and_rejects_audio_only():
+    result = _node('''
+import { playlistRole, preferBestStream, companionAudio } from __SNIFFER__;
+const stream = name => ({ url: 'https://cdn.example/show/' + name, kind: 'hls' });
+const audio = stream('index-a1.m3u8?t=audio');
+const video = stream('index-v1.m3u8?t=video');
+const master = stream('master.m3u8?ref=index-a1.m3u8');
+const both = stream('index-v1-a1.m3u8');
+const other = stream('another/index-a1.m3u8');
+const duplicate = stream('index-a2.m3u8');
+const choices = [[audio, video, master], [video, master, audio], [audio, both, video], [audio, video]];
+console.log(JSON.stringify({
+  roles: [audio, video, master, both].map(playlistRole),
+  chosen: choices.map(list => playlistRole(preferBestStream(list))),
+  noVideo: preferBestStream([audio, stream('audio.m3u'), {url: 'https://cdn.example/sound.aac'}]),
+  paired: companionAudio(video, [other, audio, video])?.url,
+  unsafe: [companionAudio(video, [other]), companionAudio(video, [audio, duplicate]),
+           companionAudio(both, [audio]), companionAudio(video, [{url: 'https://elsewhere.example/show/index-a1.m3u8'}])],
+}));
+''', SNIFFER='media-sniffer.js')
+    assert result == {
+        'roles': ['audio', 'video', 'master', 'combined'],
+        'chosen': ['master', 'master', 'combined', 'video'],
+        'noVideo': None, 'paired': 'https://cdn.example/show/index-a1.m3u8?t=audio',
+        'unsafe': [None] * 4,
+    }
+
+
+def test_audio_only_master_cannot_be_sent_as_video_but_explicit_audio_is_allowed():
+    result = _node(r'''
+import { downloadHlsWindows } from __FETCH__;
+const master = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS="mp4a.40.2"\ntrack.m3u8';
+const media = '#EXTM3U\n#EXT-X-TARGETDURATION:3\n#EXTINF:3,\npart.ts\n#EXT-X-ENDLIST';
+let hits = 0;
+globalThis.fetch = async (url) => {
+  hits++;
+  return new Response(url.endsWith('master.m3u8') ? master : url.endsWith('.ts') ? 'sound' : media);
+};
+const url = 'https://cdn.example/master.m3u8';
+const rejection = await downloadHlsWindows(url, []).then(() => false, err => /No video/.test(err.message));
+const videoHits = hits;
+const audio = await downloadHlsWindows(url, [], undefined, undefined, {audioOnly: true});
+console.log(JSON.stringify({rejection, videoHits, data: await audio.blob.text()}));
+''', FETCH='hls-browser-fetch.js')
+    assert result == {'rejection': True, 'videoHits': 1, 'data': 'sound'}
+
+
 def test_manual_source_belongs_to_one_tab_and_is_cleared_on_navigation():
     result = _node('''
 globalThis.chrome = { storage: { session: { get: async () => ({}), set: async () => {} } } };

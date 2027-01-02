@@ -252,6 +252,48 @@ export function requestHeadersMap(requestHeaders) {
   return map;
 }
 
+// A player often requests the audio rendition last. Inspect the playlist path
+// only. Query parameters may contain unrelated file names or signed data.
+export function playlistRole(stream) {
+  if (stream?.kind === 'audio') return 'audio';
+  if (!stream?.url) return '';
+  let path;
+  try {
+    path = new URL(stream.url).pathname.toLowerCase();
+  } catch {
+    return '';
+  }
+  if (/\.(?:m4a|aac|mp3|ogg|opus|flac|wav)$/.test(path)) return 'audio';
+  if (stream.kind !== 'hls' && !isHlsPlaylistUrl(stream.url)) return '';
+  const name = path.split('/').pop().replace(/\.m3u8?$/, '');
+  const video = /(?:^|[-_.])(?:video|v\d+)(?:[-_.]|$)/.test(name);
+  const audio = /(?:^|[-_.])(?:audio|a\d+)(?:[-_.]|$)/.test(name);
+  if (video && audio) return 'combined';
+  if (audio || /\/(?:audio|audio-only|audio_only|a\d+)\/[^/]+$/.test(path)) return 'audio';
+  if (/(?:^|[-_.])(?:master|multivariant)(?:[-_.]|$)/.test(name)) return 'master';
+  if (video) return 'video';
+  return '';
+}
+
+// Only pair explicitly named siblings from the same directory and tab.
+// Never invent a URL or copy the video token onto the audio request.
+export function companionAudio(video, streams) {
+  if (playlistRole(video) !== 'video') return null;
+  const source = new URL(video.url);
+  const prefix = source.pathname.match(/^(.*?)(?:v\d+|video)\.m3u8?$/i)?.[1];
+  if (prefix == null) return null;
+  const candidates = streams.filter((stream) => {
+    if (playlistRole(stream) !== 'audio' || !isUsableStream(stream)) return false;
+    const audio = new URL(stream.url);
+    if (audio.origin !== source.origin || !audio.pathname.startsWith(prefix)) return false;
+    if (video.referer && stream.referer && video.referer !== stream.referer) return false;
+    return /^(?:a\d+|audio)\.m3u8?$/i.test(audio.pathname.slice(prefix.length));
+  });
+  if (candidates.length === 1) return candidates[0];
+  // Several languages or token versions require the master's explicit mapping.
+  return null;
+}
+
 export function preferHlsStream(streams) {
   return pickStreamForDownload(streams);
 }
@@ -262,13 +304,18 @@ export function preferBestStream(streams) {
 }
 
 export function pickStreamForDownload(streams) {
-  const list = streams || [];
+  const list = (streams || []).filter((s) => playlistRole(s) !== 'audio');
   if (!list.length) {
     return null;
   }
 
-  const playlist = list.find((s) => isUsableStream(s) && (s.kind === 'hls' || isHlsPlaylistUrl(s.url)));
-  if (playlist) return playlist;
+  const playlists = list.filter((s) => isUsableStream(s) && (s.kind === 'hls' || isHlsPlaylistUrl(s.url)));
+  if (playlists.length) {
+    return playlists.find((s) => playlistRole(s) === 'master')
+      || playlists.find((s) => playlistRole(s) === 'combined')
+      || playlists.find((s) => playlistRole(s) !== 'video')
+      || playlists[0];
+  }
 
   const files = list.filter(
     (s) => isUsableStream(s) && (s.kind === 'file' || classifyMediaUrl(s.url) === 'file'),

@@ -171,7 +171,8 @@ def _job_spec_from_post(post: dict) -> JobSpec:
 
     prefix = (post.get('custom_name_prefix') or '').strip()
     fmt = post.get('format') or 'bestvideo*+bestaudio/best'
-    if post.get('download_type') == 'audio':
+    download_type = 'audio' if post.get('download_type') == 'audio' else 'video'
+    if download_type == 'audio':
         fmt = 'bestaudio/best'
 
     save_target = (post.get('save_target') or 'browser').strip().lower()
@@ -202,6 +203,7 @@ def _job_spec_from_post(post: dict) -> JobSpec:
         custom_name_prefix=prefix,
         folder=folder,
         save_target='nas' if save_target == 'nas' else 'browser',
+        download_type=download_type,
         format=fmt,
         clip_encode_mode=encode_mode,
         post_render=post_render,

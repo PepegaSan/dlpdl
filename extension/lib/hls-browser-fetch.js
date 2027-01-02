@@ -3,6 +3,8 @@
  * Python/Docker still work. Relative child URIs inherit the parent query.
  */
 
+import { playlistRole } from './media-sniffer.js';
+
 const FETCH_TIMEOUT_MS = 25000;
 const SEGMENT_CONCURRENCY = 3;
 const RETRIES = 4;
@@ -49,7 +51,7 @@ function parseAttrs(line) {
 const VIDEO_CODEC_HINTS = ['avc', 'hvc', 'hev', 'av01', 'vp09', 'vp9', 'mp4v', 'dvh'];
 
 /** Best video variant (resolution, then bandwidth) and its separate audio rendition. */
-function parseMasterVariant(text, baseUrl) {
+function parseMasterVariant(text, baseUrl, audioOnly) {
   const audioGroups = new Map();
   const variants = [];
   let pending = null;
@@ -73,15 +75,18 @@ function parseMasterVariant(text, baseUrl) {
     }
   }
   if (!variants.length) return { video: null, audio: null };
-  const hasVideo = ({ attrs }) => {
+  const hasVideo = ({ attrs, uri }) => {
     const codecs = (attrs.CODECS || '').toLowerCase();
+    if (playlistRole({ url: uri, kind: 'hls' }) === 'audio') return false;
     return Boolean(attrs.RESOLUTION) || !codecs || VIDEO_CODEC_HINTS.some((h) => codecs.includes(h));
   };
   const rank = ({ attrs }) => {
     const res = (attrs.RESOLUTION || '').match(/(\d+)x(\d+)/);
     return [res ? Number(res[1]) * Number(res[2]) : 0, Number(attrs.BANDWIDTH || attrs['AVERAGE-BANDWIDTH'] || 0)];
   };
-  const pool = variants.filter(hasVideo).length ? variants.filter(hasVideo) : variants;
+  const videoVariants = variants.filter(hasVideo);
+  if (!videoVariants.length && !audioOnly) throw new Error('No video track in this HLS master playlist');
+  const pool = videoVariants.length ? videoVariants : variants;
   const best = pool.reduce((a, b) => {
     const [ra, rb] = [rank(a), rank(b)];
     return rb[0] > ra[0] || (rb[0] === ra[0] && rb[1] > ra[1]) ? b : a;
@@ -330,20 +335,23 @@ async function fetchMediaSegment(seg, signal, ctx) {
   return new Blob([plain]);
 }
 
-async function resolveMediaPlaylist(playlistUrl) {
+async function resolveMediaPlaylist(playlistUrl, audioOnly = false) {
   let url = playlistUrl;
   let audioUrl = null;
   for (let depth = 0; depth < 5; depth += 1) {
     const { text, url: servedFrom } = await fetchText(url);
     const base = redirectedBase(url, servedFrom);
     if (text.includes('#EXT-X-STREAM-INF')) {
-      const variant = parseMasterVariant(text, base);
+      const variant = parseMasterVariant(text, base, audioOnly);
       if (!variant.video) {
         throw new Error('no variant in master playlist');
       }
-      url = variant.video;
-      audioUrl = audioUrl || variant.audio;
+      url = audioOnly && variant.audio ? variant.audio : variant.video;
+      if (!audioOnly) audioUrl = audioUrl || variant.audio;
       continue;
+    }
+    if (!audioOnly && playlistRole({ url: base, kind: 'hls' }) === 'audio') {
+      throw new Error('Audio-only playlist. Select the master or a video playlist.');
     }
     const parsed = parseMediaPlaylist(text, base);
     if (!parsed.segments.length) {
@@ -429,24 +437,26 @@ async function mapPool(items, limit, worker) {
  * Discontinuities and a separate audio rendition yield several pieces, which
  * the backend remuxes one by one and joins (`pieces` in the ingest `parts`).
  * @param {string} playlistUrl
- * @param {{ start?: number, end?: number, onProgress?: HlsProgress, signal?: AbortSignal }} [opts]
+ * @param {{ start?: number, end?: number, onProgress?: HlsProgress, signal?: AbortSignal, audioOnly?: boolean, companionAudioUrl?: string }} [opts]
  * @returns {Promise<{ blob: Blob, timelineStart: number, pieces: IngestPiece[] | null }>}
  */
 export async function downloadHlsInBrowser(playlistUrl, opts = {}) {
   const onProgress = opts.onProgress || (() => {});
   const { signal } = opts;
   onProgress(0.02, 'HLS: loading playlist in browser…', { key: 'progress.hlsPlaylist' });
-  const parsed = await resolveMediaPlaylist(playlistUrl);
+  const parsed = await resolveMediaPlaylist(playlistUrl, opts.audioOnly);
   throwIfAborted(signal);
   const picked = segmentsForWindow(parsed, opts.start, opts.end);
   if (!picked.length) {
     throw new Error('no segments in time window');
   }
   let audio = null;
-  if (parsed.audioUrl) {
-    const audioParsed = await resolveMediaPlaylist(parsed.audioUrl);
+  const audioUrl = parsed.audioUrl || (!opts.audioOnly && opts.companionAudioUrl);
+  if (audioUrl) {
+    const audioParsed = await resolveMediaPlaylist(audioUrl, true);
     const audioPicked = segmentsForWindow(audioParsed, opts.start, opts.end);
-    if (audioPicked.length) audio = { picked: audioPicked, timelineStart: audioPicked[0].start };
+    if (!audioPicked.length) throw new Error('No audio segments in the selected time window');
+    audio = { picked: audioPicked, timelineStart: audioPicked[0].start };
   }
   const total = picked.length + (audio?.picked.length || 0);
   onProgress(0.06, `HLS: ${total} segments via browser…`, {
@@ -509,12 +519,14 @@ export function needsIngestParts(parts) {
  * @param {{ start: number, end: number }[]} windows
  * @param {HlsProgress} [onProgress]
  * @param {AbortSignal} [signal]
+ * @param {{audioOnly?: boolean, companionAudioUrl?: string}} [tracks]
  * @returns {Promise<{ blob: Blob, timelineStart: number, parts: { size: number, timelineStart: number, pieces: IngestPiece[] | null }[] }>}
  */
-export async function downloadHlsWindows(playlistUrl, windows, onProgress, signal) {
+export async function downloadHlsWindows(playlistUrl, windows, onProgress, signal, tracks = {}) {
   const ranges = (windows || []).filter((w) => w && Number.isFinite(w.start));
   if (ranges.length <= 1) {
     const one = await downloadHlsInBrowser(playlistUrl, {
+      ...tracks,
       start: ranges[0]?.start,
       end: ranges[0]?.end,
       onProgress,
@@ -529,6 +541,7 @@ export async function downloadHlsWindows(playlistUrl, windows, onProgress, signa
   const parts = [];
   for (let i = 0; i < ranges.length; i += 1) {
     const part = await downloadHlsInBrowser(playlistUrl, {
+      ...tracks,
       start: ranges[i].start,
       end: ranges[i].end,
       signal,

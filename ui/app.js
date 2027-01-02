@@ -353,6 +353,8 @@ function preview(job) {
   $('#previewTitle').textContent = title(job);
   $('#videoError').hidden = true;
   const video = $('#video');
+  // Each preview starts silently, even after unmuting the previous clip.
+  video.muted = true;
   video.src = fileUrl(job.id);
   $('#previewDialog').showModal();
   video.play().catch(() => { /* Native controls allow manual playback. */ });
@@ -586,6 +588,7 @@ async function boot() {
   });
   $('#video').onerror = () => { $('#videoError').hidden = false; };
   $('#previewDialog').onclose = () => {
+    $('#video').muted = true;
     $('#video').pause();
     $('#video').removeAttribute('src');
     $('#video').load();

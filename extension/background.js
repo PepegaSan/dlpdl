@@ -9,6 +9,7 @@ import {
 } from './lib/jobs-client.js';
 import {
   classifyMediaUrl,
+  companionAudio,
   guessPlaylistUrlFromSegment,
   isHlsPlaylistUrl,
   isHlsSegmentUrl,
@@ -21,6 +22,7 @@ import {
   mediaKindFromResponse,
   isTokenizedHlsCdnUrl,
   needsSniffedStreamForPage,
+  playlistRole,
   preferBestStream,
   requestHeadersMap,
   usableStreams,
@@ -515,7 +517,10 @@ async function runBrowserFetch(job) {
   };
   try {
     ruleId = await setStreamFetchHeaders(stream.url, headers);
-    const downloaded = await downloadHlsWindows(stream.url, windows, onProgress, abort.signal);
+    const downloaded = await downloadHlsWindows(stream.url, windows, onProgress, abort.signal, {
+      audioOnly: settings.downloadType === 'audio',
+      companionAudioUrl: job.companionAudioUrl,
+    });
     if (!(await postJobProgress(settings, jobId, remuxStepLabel(settings), 0.91))) {
       return;
     }
@@ -558,8 +563,7 @@ function enqueueBrowserFetch(job) {
   browserFetchChain = run.catch(() => {});
 }
 
-async function queueStreamBrowser(stream, pageUrl, tabUrl, clips, mergeClips, tabId, mergedCookies) {
-  const settings = await loadQueueSettings();
+async function queueStreamBrowser(stream, pageUrl, tabUrl, clips, mergeClips, tabId, mergedCookies, settings, companionAudioUrl) {
   const headers = httpHeadersForStream(stream, pageUrl, tabUrl, mergedCookies);
   const body = buildStreamJobPayload(
     settings,
@@ -583,6 +587,7 @@ async function queueStreamBrowser(stream, pageUrl, tabUrl, clips, mergeClips, ta
     settings,
     jobId,
     stream,
+    companionAudioUrl,
     headers,
     windows: mergeClips || windows.length <= 1 ? windows : windows.slice(0, 1),
   });
@@ -595,6 +600,13 @@ async function queueStream(stream, pageUrl, clips, mergeClips, tabHint = null) {
     return { ok: false, error: 'no_stream' };
   }
   const tabId = await tabIdForQueue(tabHint, stream.url);
+  await session.ready;
+  const settings = await loadQueueSettings();
+  const wantsVideo = settings.downloadType !== 'audio';
+  if (wantsVideo && playlistRole(stream) === 'audio') {
+    return { ok: false, errorKey: 'error.audioOnlySource' };
+  }
+  const companion = wantsVideo ? companionAudio(stream, session.streams(tabId)) : null;
   let tabUrl = pageUrl || '';
   if (tabId != null) {
     try {
@@ -650,23 +662,22 @@ async function queueStream(stream, pageUrl, clips, mergeClips, tabHint = null) {
     }
   }
   const list = Array.isArray(clips) ? clips : [];
-  if (shouldBrowserFetch(enriched.url)) {
+  if (shouldBrowserFetch(enriched.url) || companion) {
     const valid = mergeClips ? clipsForMerge(list) : selectedClips(list);
     if (!mergeClips && valid.length > 1) {
       let last = { ok: true };
       for (const clip of valid) {
         last = await queueStreamBrowser(
-          enriched, pageUrl, tabUrl, [clip], false, tabId, mergedCookies,
+          enriched, pageUrl, tabUrl, [clip], false, tabId, mergedCookies, settings, companion?.url,
         );
         if (!last.ok) return last;
       }
       return last;
     }
     return queueStreamBrowser(
-      enriched, pageUrl, tabUrl, valid, !!mergeClips, tabId, mergedCookies,
+      enriched, pageUrl, tabUrl, valid, !!mergeClips, tabId, mergedCookies, settings, companion?.url,
     );
   }
-  const settings = await loadQueueSettings();
   const body = buildStreamJobPayload(
     settings,
     enriched,
@@ -733,15 +744,18 @@ async function scanTabSources(tabId) {
 
 async function pickStreamForShellPage(tabId, pageUrl) {
   const active = await scanTabSources(tabId);
-  if (active) return active;
-  const observed = preferBestStream(usableStreams(session.streams(tabId)));
+  const available = usableStreams(session.streams(tabId));
+  if (active && !['audio', 'video'].includes(playlistRole(active))) return active;
+  const observed = preferBestStream(available);
   if (observed) return observed;
   // Some pages only expose the manifest in inline player configuration.
   const res = await forwardToTab(tabId, { action: 'getVideoMediaUrl' });
   if (res?.ok && isDirectMediaStreamUrl(res.url)) {
     return { url: res.url, kind: classifyMediaUrl(res.url), referer: pageUrl };
   }
-  return preferBestStream(streamsForTab(tabId));
+  // Let queueStream report a specific missing-video error or handle a
+  // deliberate audio download if the player only exposes an audio track.
+  return available.find((s) => playlistRole(s) === 'audio') || preferBestStream(streamsForTab(tabId));
 }
 
 async function queuePageOrStream(tabId, pageUrl, clips, mergeClips, sourceUrl) {
@@ -765,6 +779,9 @@ async function queuePageOrStream(tabId, pageUrl, clips, mergeClips, sourceUrl) {
   }
   // Keep the site's extractor for ordinary pages such as YouTube and Vimeo.
   const settings = await loadQueueSettings();
+  if (settings.downloadType !== 'audio' && playlistRole({ url: pageUrl }) === 'audio') {
+    return { ok: false, errorKey: 'error.audioOnlySource' };
+  }
   const body = buildPageJobPayload(settings, pageUrl, clips, !!mergeClips);
   const result = await postJob(settings, body, tabId);
   if (result.ok) await maybeOpenUi(settings);

@@ -1380,6 +1380,29 @@ def finalize_mp4_for_editor(path: str) -> tuple[bool, str]:
     return True, 'finalize faststart'
 
 
+def video_track_problem(path: str) -> str:
+    """Verify local output, excluding album art and thumbnails (uppercase V)."""
+    try:
+        proc = run_ffmpeg(
+            [
+                'ffprobe', '-v', 'error', '-protocol_whitelist', 'file',
+                '-select_streams', 'V', '-show_entries', 'stream=codec_type',
+                '-of', 'default=noprint_wrappers=1:nokey=1', path,
+            ],
+            timeout=FFPROBE_TIMEOUT_SEC,
+        )
+    except OSError:
+        return 'Videospur konnte nicht geprüft werden. Prüfe, ob ffprobe installiert und ausführbar ist.'
+    if proc.returncode:
+        return 'ffprobe konnte die Videodatei nicht prüfen. Bitte die Quelle prüfen und erneut senden.'
+    if 'video' not in proc.stdout.splitlines():
+        return (
+            'Keine Videospur gefunden. Wähle im Add-on die Master-Playlist oder eine Videoquelle '
+            'statt der Audiospur und sende den Auftrag erneut.'
+        )
+    return ''
+
+
 def probe_video_fps(path: str) -> Optional[float]:
     proc = run_ffmpeg(
         [

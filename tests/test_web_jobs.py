@@ -1,11 +1,13 @@
-"""Job API regressions. Use browser-fetch jobs so the tests never start a downloader."""
+"""Job API regressions using browser uploads and loopback-only media."""
 
 import asyncio
 import os
 from pathlib import Path
+from urllib.request import urlopen
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
+from conftest import needs_ffmpeg, probe
 
 
 @pytest.fixture(scope='module')
@@ -163,5 +165,80 @@ def test_invalid_times_and_urls_are_rejected_without_creating_jobs(api, invalid)
         assert response.status == 400
         assert (await response.json())['error']
         assert (await (await client.get('/api/jobs')).json())['jobs'] == []
+
+    run_api(api, check)
+
+
+async def wait_for_result(client, url):
+    async with asyncio.timeout(30):
+        while True:
+            job = await (await client.get(url)).json()
+            if job['status'] == 'ready' or job['has_diagnose']:
+                return job
+            await asyncio.sleep(0.05)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize('tracks,requested,expected', [
+    (['audio'], 'video', None),
+    (['audio', 'audio'], 'video', None),
+    (['video', 'audio'], 'video', None),
+    (['audio'], 'audio', {'audio'}),
+    (['video'], 'video', {'video', 'audio'}),
+])
+def test_browser_ingest_checks_video_and_keeps_intentional_audio(
+    api, tmp_path, hls_server, tracks, requested, expected,
+):
+    # Real AAC-only TS from the separate audio rendition. No hint in the job URL.
+    def window(track):
+        folder = 'separate_audio/stream_1' if track == 'audio' else 'ts'
+        data = bytearray()
+        for i in range(2):
+            with urlopen(f'{hls_server}/plain/{folder}/seg_{i:03}.ts', timeout=5) as response:
+                data.extend(response.read())
+        return data
+
+    chunks = [window(track) for track in tracks]
+    original = tmp_path / 'Demo.mp4'
+    original.write_bytes(b'existing file')
+
+    async def check(client):
+        job_id = await create(
+            client, page_title='Demo', download_type=requested, clip_encode_mode='exact',
+            post_render=True, merge_clips=len(tracks) > 1,
+            clips=[{'start': i * 4 + 1, 'end': i * 4 + 3} for i in range(len(tracks))],
+        )
+        url = f'/api/jobs/{job_id}'
+        parts = ';'.join(f'{4 * i}:{len(chunk)}' for i, chunk in enumerate(chunks))
+        response = await client.post(url + '/ingest', params={'parts': parts, 'timeline_start': '0'},
+                                     data=b''.join(chunks))
+        assert response.status == 202
+        job = await wait_for_result(client, url)
+        assert job['download_type'] == requested
+        if expected is None:
+            assert job['status'] == 'error' and not job['downloadable']
+            assert 'Videospur' in job['error'] and 'Master-Playlist' in job['error']
+            if tracks == ['video', 'audio']:
+                assert 'Teil 2' in job['error']
+            assert (await client.get(url + '/file')).status == 404
+        else:
+            assert job['status'] == 'ready' and job['downloadable'], job
+            assert probe(str(tmp_path / job['filename']))[1] == expected
+        assert original.read_bytes() == b'existing file'
+
+    run_api(api, check)
+
+
+@needs_ffmpeg
+def test_server_hls_audio_rendition_is_not_a_video_by_default(api, hls_server):
+    async def check(client):
+        job_id = await create(
+            client, url=hls_server + '/plain/separate_audio/stream_1/media.m3u8',
+            browser_fetch=False, clip_start=1, clip_end=5,
+        )
+        job = await wait_for_result(client, f'/api/jobs/{job_id}')
+        assert job['download_type'] == 'video'
+        assert job['status'] == 'error' and not job['downloadable'], job
+        assert 'Videospur' in job['error'], job
 
     run_api(api, check)
