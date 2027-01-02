@@ -1,13 +1,25 @@
 """Job API regressions using browser uploads and loopback-only media."""
 
 import asyncio
+import json
 import os
+import tomllib
 from pathlib import Path
 from urllib.request import urlopen
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from conftest import needs_ffmpeg, probe
+
+
+def test_project_extension_and_dashboard_share_the_release():
+    root = Path(__file__).resolve().parents[1]
+    version = tomllib.loads((root / 'pyproject.toml').read_text(encoding='utf-8'))['project']['version']
+    manifest = json.loads((root / 'extension/manifest.json').read_text(encoding='utf-8'))
+    assert manifest['version'] == version
+    html = (root / 'ui/index.html').read_text(encoding='utf-8')
+    assert f'src="/app.js?v={version}"' in html
+    assert f'href="/style.css?v={version}"' in html
 
 
 @pytest.fixture(scope='module')

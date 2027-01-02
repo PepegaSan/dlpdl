@@ -19,12 +19,15 @@ export function clipDirectUiUrl(baseUrl) {
  */
 export async function openClipDirectUi(baseUrl, opts = {}) {
   const uiUrl = clipDirectUiUrl(baseUrl);
-  const originPrefix = uiUrl.replace(/\/+$/, '');
+  const dashboard = new URL(uiUrl);
   const background = opts.background === true;
   const tabs = await chrome.tabs.query({});
-  const existing = tabs.find(
-    (t) => typeof t.url === 'string' && t.url.startsWith(originPrefix),
-  );
+  // A file, API response or different port on the same host is not the queue.
+  const existing = tabs.find(tab => {
+    if (!tab.url?.startsWith(dashboard.origin + '/')) return false;
+    const path = new URL(tab.url).pathname;
+    return path === dashboard.pathname || path === dashboard.pathname + 'index.html';
+  });
   if (existing?.id != null) {
     if (!background) {
       await chrome.tabs.update(existing.id, { active: true });

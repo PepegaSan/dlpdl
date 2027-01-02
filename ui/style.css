@@ -57,6 +57,8 @@ header { border-bottom: 1px solid var(--line); }
 #filters, .item, .actions, .label, .preview-head, .buttons, .notice { display: flex; align-items: center; }
 .top { min-height: 76px; gap: 22px; }
 .brand { gap: 10px; font-size: 20px; font-weight: 700; letter-spacing: -.6px; margin-right: auto; }
+.brand span { white-space: nowrap; }
+#uiVersion { margin-left: 3px; font-size: 12px; font-weight: 500; letter-spacing: 0; color: var(--muted); }
 .server { gap: 9px; color: var(--muted); font-size: 13px; }
 .server::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .server[data-state="online"]::before { background: var(--mint); box-shadow: 0 0 0 4px #55e4bd13; }
@@ -331,6 +333,7 @@ video { display: block; width: 100%; max-height: 70vh; border-radius: 8px; backg
   .actions button, .actions a { padding-inline: 7px; font-size: 12px; gap: 4px; }
 }
 @media (max-width: 370px) {
+  #uiVersion { display: block; margin-left: 0; font-size: 11px; line-height: 1.1; }
   #clearList .icon { display: none; }
   .search input { font-size: 12px; padding-right: 6px; }
   #removeDialog .buttons button { padding-inline: 9px; font-size: 13px; }

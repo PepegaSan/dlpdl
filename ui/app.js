@@ -1,6 +1,7 @@
 import { applyUiI18n, initUiI18n, t } from './i18n.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
+const uiVersion = new URL(import.meta.url).searchParams.get('v');
 const AUTO_KEY = 'clipDirectAutoDownload';
 const CLAIMED_KEY = 'clipDirectAutoClaimed';
 const TOKEN_KEY = 'clipDirectToken';
@@ -594,12 +595,40 @@ async function translate(locale) {
   render();
 }
 
+// An existing tab may outlive a deployment. Check its own server when the
+// user returns or requests a refresh, never during the regular jobs poll.
+function idleForUpdate() {
+  return !document.hidden && !busy.size && !$('dialog[open]') &&
+    filter === 'all' && !$('#query').value && !$('#mode').selectedIndex &&
+    ![...document.querySelectorAll('#addForm input')].some(input => input.value);
+}
+
+let checkingVersion = false;
+async function checkUiVersion() {
+  if (!uiVersion || checkingVersion || !idleForUpdate()) return;
+  checkingVersion = true;
+  try {
+    const res = await fetch('/index.html', {
+      cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) return;
+    const latest = (await res.text()).match(/src="\/app\.js\?v=(\d+\.\d+\.\d+)"/)?.[1];
+    if (latest && latest !== uiVersion && idleForUpdate()) location.reload();
+  } catch {
+    // The jobs request handles connection errors. Keep the current UI usable.
+  } finally {
+    checkingVersion = false;
+  }
+}
+
 async function boot() {
+  $('#uiVersion').textContent = uiVersion;
   await translate();
   $('#uiLocaleSelect').onchange = e => translate(e.target.value);
   $('#refresh').onclick = () => {
     $('#refresh').classList.add('busy');
     setTimeout(() => $('#refresh').classList.remove('busy'), 600);
+    void checkUiVersion();
     void refresh();
   };
   $('#autoSave').checked = autoEnabled();
@@ -611,7 +640,11 @@ async function boot() {
     if (event.key === AUTO_KEY) $('#autoSave').checked = autoEnabled();
     if (event.key === TOKEN_KEY || event.key === AUTO_KEY) void refresh();
   });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) void refresh(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    void checkUiVersion();
+    void refresh();
+  });
   window.addEventListener('online', refresh);
   $('#query').oninput = render;
   $('#reset').onclick = resetFilters;

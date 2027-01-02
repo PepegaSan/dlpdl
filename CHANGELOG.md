@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.4
+
+- Show the installed version in both the extension popup and the downloads header. Label the popup action “Clear streams” to distinguish it from clearing downloads.
+- Open the matching downloads tab even when a file or API page is already open on that server. Idle dashboards check for a new UI on return and on manual refresh, preserving drafts and open dialogs.
+
 ## 1.4.3 (web UI)
 
 - Added **Clear list** for finished, failed and cancelled downloads with a single confirmation across search and status filters.

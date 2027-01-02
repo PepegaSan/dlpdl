@@ -25,6 +25,31 @@ def _node(script: str, **modules: str) -> dict:
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
+def test_open_downloads_only_reuses_a_dashboard_on_the_configured_server():
+    result = _node('''
+import { openClipDirectUi } from __UI__;
+const base = 'http://localhost:809/';
+const log = [];
+const tabs = [
+  {id: 1, url: 'http://localhost:8090/'},
+  {id: 2, url: base + 'api/jobs/123/file'},
+  {id: 3, url: base + 'index.html?lang=de'},
+];
+globalThis.chrome = {tabs: {
+  query: async () => tabs,
+  update: async id => log.push(id),
+  create: async opts => log.push(opts.url),
+}};
+await openClipDirectUi(base);
+tabs.pop();
+await openClipDirectUi(base);
+tabs.push({id: 4, url: base + '#downloads'});
+await openClipDirectUi(base);
+console.log(JSON.stringify({log}));
+''', UI='open-ui.js')
+    assert result['log'] == [3, 'http://localhost:809/', 4]
+
+
 def test_embed_alias_requires_a_real_stream_even_with_query_parameters():
     result = _node('''
 import { needsSniffedStreamForPage, isDirectMediaStreamUrl, classifyMediaUrl } from __SNIFFER__;

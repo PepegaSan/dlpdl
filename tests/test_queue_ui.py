@@ -84,3 +84,42 @@ def test_clear_list_confirms_a_snapshot_and_keeps_failed_deletes():
         assert len(requests) == 3 and all(path.endswith('/dismiss') for _, path in requests)
         assert set(jobs) == {'pending'}
         browser.close()
+
+
+def test_download_tab_updates_when_idle_and_keeps_a_draft():
+    html = (UI / 'index.html').read_text(encoding='utf-8')
+
+    def serve(route):
+        url = urlsplit(route.request.url)
+        if url.hostname != 'queue.test':
+            return route.abort()
+        if url.path == '/api/jobs':
+            return route.fulfill(json={'jobs': [], 'can_dismiss': True})
+        if url.path in ('/', '/index.html'):
+            return route.fulfill(body=html, content_type='text/html')
+        file = (UI / url.path.lstrip('/')).resolve()
+        if file.is_relative_to(UI) and file.is_file():
+            return route.fulfill(path=file)
+        return route.abort()
+
+    with pw.sync_playwright() as playwright:
+        if not Path(playwright.chromium.executable_path).exists():
+            pytest.skip('local Chromium unavailable')
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.route('**/*', serve)
+        page.goto('http://queue.test/')
+        pw.expect(page.locator('#newJob')).to_be_enabled()
+        old = page.locator('#uiVersion').inner_text()
+        assert old and old != '99.0.0'
+        html = html.replace(f'?v={old}', '?v=99.0.0')
+        page.locator('#newJob').click()
+        page.locator('#url').fill('https://video.example/draft')
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        pw.expect(page.locator('#url')).to_have_value('https://video.example/draft')
+        page.locator('#url').clear()
+        page.keyboard.press('Escape')
+        page.locator('#refresh').click()
+        pw.expect(page.locator('#uiVersion')).to_have_text('99.0.0')
+        pw.expect(page.locator('#clearList')).to_be_visible()
+        browser.close()

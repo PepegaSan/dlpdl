@@ -73,6 +73,7 @@ let clipboardCount = 0;
 let tabClips = [];
 let tabPageKey = null;
 
+document.getElementById('addonVersion').textContent = chrome.runtime.getManifest().version;
 optionsLink.href = chrome.runtime.getURL('options.html');
 optionsLink.addEventListener('click', (e) => {
   e.preventDefault();
