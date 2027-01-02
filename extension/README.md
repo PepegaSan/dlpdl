@@ -6,6 +6,12 @@
 2. **Load unpacked** → this `extension/` directory
 3. **Options:** server URL e.g. `http://localhost:8090/`, storage **PC** (default)
 
+## Choosing a download source
+
+Play the video and open the extension. **Download source** lists playlists and media files for this tab. Choose a source for the clip buttons and video toolbar, or click **Full** to download the whole selected stream. **Automatic** restores normal page handling. A new page load resets your choice.
+
+If a player has already started, click **Scan again**. This checks media elements and recent resource URLs in the tab's frames. If the list stays empty, refresh the player and start playback again.
+
 ## Service worker inactive
 
 Normal when no tabs are using the extension; it wakes on clicks and network events.

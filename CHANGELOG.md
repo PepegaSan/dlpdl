@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.1 (extension)
+
+- Added a visible download source selector and a rescan button. A choice applies to the popup and video toolbar in that tab.
+- Route short `/e/` player links through detected media. Keep the original request Referer and report missing sources before creating a job.
+- Detect M3U playlists and recognize HLS and native video responses without a file extension.
+
 ## 1.4.0
 
 - Redesigned the download queue, popup, video toolbar and settings in English and German.

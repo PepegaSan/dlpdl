@@ -19,7 +19,9 @@
   function isEmbedShellUrl(url) {
     if (!url) return false;
     try {
-      const host = new URL(url).hostname.replace(/^www\./i, '').toLowerCase();
+      const parsed = new URL(url);
+      if (/^\/e\/[a-z0-9_-]{12}\/?$/i.test(parsed.pathname)) return true;
+      const host = parsed.hostname.replace(/^www\./i, '').toLowerCase();
       return EMBED_SHELL_HOST_SUFFIXES.some(
         (suffix) => host === suffix || host.endsWith(`.${suffix}`),
       );
@@ -57,7 +59,7 @@
     if (u.startsWith('blob:') || u.startsWith('data:')) return false;
     if (!/^https?:\/\//i.test(u)) return false;
     if (/\.(ts|m4s)(\?|$)/.test(u) && !u.includes('.m3u8')) return false;
-    if (/\.m3u8|m3u8%2f|format=m3u8|type=m3u8/.test(u)) return true;
+    if (/\.m3u8?(?:[?&#]|$)|m3u8%2f|format=m3u8|type=m3u8/.test(u)) return true;
     if (/\.(mp4|webm|mkv|mov)(\?|$|&)/.test(u)) return true;
     if (isProgressiveCdnUrl(url)) return true;
     if (isSignedMediaUrl(url)) return true;

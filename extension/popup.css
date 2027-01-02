@@ -254,6 +254,25 @@ h2 { font-size: 14px; }
 .actions.is-muted .btn:hover:enabled { border-color: #566580; background: var(--surface-2); }
 
 /* Detected streams */
+.source-panel { padding-top: 5px; }
+.source-row { display: flex; gap: 7px; margin-top: 3px; }
+#downloadSource {
+  min-width: 0;
+  flex: 1;
+  height: 34px;
+  padding: 0 8px;
+  border: 1px solid #404957;
+  border-radius: 7px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+#downloadSource.manual { border-color: #32735f; color: var(--accent); }
+#downloadSource option { color: var(--text); background: var(--surface); }
+#btnSourceFull { font-size: 12px; }
+#emptySources { margin-top: 5px; }
 #streamSection { background: var(--surface); }
 .streams-list li { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
 .stream-head { display: flex; gap: 7px; align-items: center; }

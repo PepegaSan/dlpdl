@@ -30,6 +30,11 @@ const btnShowBar = document.getElementById('btnShowBar');
 const btnToggleAll = document.getElementById('btnToggleAll');
 const optionsLink = document.getElementById('optionsLink');
 const streamSection = document.getElementById('streamSection');
+const downloadSource = document.getElementById('downloadSource');
+const btnRescan = document.getElementById('btnRescan');
+const btnSourceFull = document.getElementById('btnSourceFull');
+const sourceCount = document.getElementById('sourceCount');
+const emptySources = document.getElementById('emptySources');
 const streamCountEl = document.getElementById('streamCount');
 const streamListEl = document.getElementById('streamList');
 const btnClearStreams = document.getElementById('btnClearStreams');
@@ -56,6 +61,8 @@ let editing = 0;
 let editQueue = Promise.resolve();
 let activeTabId = null;
 let streams = [];
+let sourceRevision = 0;
+let scanning = false;
 let pollTimer = null;
 let polling = false;
 let statusKey = '';
@@ -529,7 +536,9 @@ async function sendStream(stream, withClips, mergeClips = false) {
     }
   }
 
-  const result = await sendBg('queueStream', { stream, pageUrl, clips: clipPayload, mergeClips });
+  const result = await sendBg('queueStream', {
+    stream, pageUrl, clips: clipPayload, mergeClips, tabId: await getActiveTabId(),
+  });
   if (result?.ok) {
     const tag = serverTag(result);
     if (mergeClips) setStatus('popup.status.mergeQueued', undefined, tag);
@@ -550,6 +559,76 @@ function streamButton(className, label, title, onClick) {
   return btn;
 }
 
+function sourceKind(stream) {
+  if (stream.kind === 'hls') return /\.m3u(?:[?#]|$)/i.test(stream.url) ? 'M3U' : 'M3U8';
+  return (stream.kind === 'file' && new URL(stream.url).pathname.match(/\.(mp4|webm|mov|mkv)$/i)?.[1]
+    || stream.kind || 'media').toUpperCase();
+}
+
+function showSourceChoice() {
+  const manual = !!downloadSource.value;
+  btnSourceFull.hidden = !manual;
+  downloadSource.classList.toggle('manual', manual);
+  downloadSource.title = downloadSource.selectedOptions[0]?.textContent || '';
+}
+
+function renderSourceChoices() {
+  sourceCount.textContent = String(streams.length);
+  emptySources.hidden = streams.length > 0;
+  const options = [new Option(t('popup.autoSource'), '')];
+  const labels = new Map();
+  for (const stream of streams) {
+    const url = new URL(stream.url);
+    const path = url.pathname.split('/').filter(Boolean).slice(-2)
+      .map((part) => part.length > 32 ? part.slice(0, 10) + '…' + part.slice(-14) : part).join('/');
+    const quality = url.searchParams.get('quality') || url.searchParams.get('resolution') || '';
+    const resolution = /^\d{3,4}p?$/i.test(quality) ? quality.replace(/p?$/i, 'p') : '';
+    const hint = stream.inferredPlaylist ? ' (' + t('popup.inferred') + ')' : '';
+    const label = [sourceKind(stream) + hint, resolution, path, url.host].filter(Boolean).join(' · ');
+    const count = (labels.get(label) || 0) + 1;
+    labels.set(label, count);
+    options.push(new Option(count > 1 ? label + ' (' + count + ')' : label, stream.url));
+  }
+  downloadSource.replaceChildren(...options);
+  downloadSource.value = streams.find((s) => s.selected)?.url || '';
+  showSourceChoice();
+}
+
+downloadSource.addEventListener('change', async () => {
+  const url = downloadSource.value;
+  const revision = ++sourceRevision;
+  showSourceChoice();
+  try {
+    const result = await sendBg('selectStream', { tabId: await getActiveTabId(), url });
+    if (revision !== sourceRevision) return;
+    if (!result?.ok) throw new Error(t('error.sourceUnavailable'));
+    for (const s of streams) s.selected = s.url === url;
+  } catch (error) {
+    showError(error);
+    renderSourceChoices();
+  }
+});
+
+btnSourceFull.addEventListener('click', () => submit(() => {
+  const stream = streams.find((s) => s.url === downloadSource.value);
+  if (!stream) throw new Error(t('error.sourceUnavailable'));
+  return sendStream(stream, false);
+}));
+
+btnRescan.addEventListener('click', async () => {
+  scanning = true;
+  btnRescan.disabled = true;
+  try {
+    await refreshStreams(true);
+    updateButtons();
+  } catch (error) {
+    showError(error);
+  } finally {
+    scanning = false;
+    btnRescan.disabled = sending;
+  }
+});
+
 function renderStreams() {
   streamListEl.innerHTML = '';
   streamSection.hidden = !streams.length;
@@ -565,7 +644,7 @@ function renderStreams() {
     head.className = 'stream-head';
     const kind = document.createElement('span');
     kind.className = `stream-kind ${stream.kind || ''}`;
-    kind.textContent = stream.kind || 'media';
+    kind.textContent = sourceKind(stream);
     const fileSpan = document.createElement('span');
     fileSpan.className = 'stream-file';
     fileSpan.textContent = file;
@@ -623,21 +702,29 @@ function isEditingClipTime() {
   return document.activeElement?.classList?.contains('clip-time-input');
 }
 
-async function refreshStreams() {
+async function refreshStreams(scan = false) {
+  const revision = ++sourceRevision;
   const tabId = await getActiveTabId();
   const [streamRes, clipsRes] = await Promise.all([
-    chrome.runtime.sendMessage({ action: 'getDetectedStreams', tabId }),
+    chrome.runtime.sendMessage({ action: 'getDetectedStreams', tabId, scan }),
     chrome.runtime.sendMessage({ action: 'getTabClips', tabId }),
   ]);
+  if (streamRes?.ok === false) throw new Error(streamRes.error || t('error.sourceUnavailable'));
   const nextStreams = Array.isArray(streamRes?.streams) ? streamRes.streams : [];
+  nextStreams.sort((a, b) => Number(b.kind === 'hls') - Number(a.kind === 'hls'));
   const nextClips = Array.isArray(clipsRes?.tabClips?.clips) ? clipsRes.tabClips.clips : [];
   const cbRes = await sendBg('getClipClipboard');
+  if (revision !== sourceRevision) return;
   const clipboard = cbRes?.clipboard || null;
   // Rebuilding the lists every poll would steal hover/focus from their buttons.
   const canSyncClips = !editing && !isEditingClipTime() && !sending && !clipListEl.querySelector('.clip-bad');
   const clipsChanged = canSyncClips && JSON.stringify(nextClips) !== JSON.stringify(tabClips);
-  const streamsChanged = JSON.stringify(nextStreams) !== JSON.stringify(streams);
+  const streamsChanged = streams.length !== nextStreams.length || nextStreams.some((s, i) => (
+    s.url !== streams[i].url || s.kind !== streams[i].kind || !!s.selected !== !!streams[i].selected
+    || s.referer !== streams[i].referer || s.inferredPlaylist !== streams[i].inferredPlaylist
+  ));
   streams = nextStreams;
+  if (streamsChanged || scan) renderSourceChoices();
   if (canSyncClips) tabPageKey = clipsRes?.tabClips?.pageKey || null;
   if (clipsChanged) {
     tabClips = nextClips;
@@ -670,7 +757,7 @@ async function refreshLive() {
 }
 
 async function poll() {
-  if (polling) return;
+  if (polling || scanning) return;
   polling = true;
   try {
     await Promise.all([refreshLive(), refreshStreams()]);
@@ -682,9 +769,11 @@ async function poll() {
 }
 
 btnClearStreams?.addEventListener('click', async () => {
+  ++sourceRevision;
   const tabId = await getActiveTabId();
   await chrome.runtime.sendMessage({ action: 'clearDetectedStreams', tabId });
   streams = [];
+  renderSourceChoices();
   renderStreams();
 });
 
@@ -836,7 +925,11 @@ function updateButtons() {
   }
   clipTransferEl.hidden = !source.length && !clipboardCount;
   // Embed pages: no video in the top frame, so the page URL rarely works — favour the stream buttons.
-  actionsEl.classList.toggle('is-muted', nowSeconds == null && streams.length > 0);
+  actionsEl.classList.toggle('is-muted', !downloadSource.value && nowSeconds == null && streams.length > 0);
+  downloadSource.disabled = sending;
+  btnSourceFull.disabled = sending;
+  btnClearStreams.disabled = sending;
+  btnRescan.disabled = sending || scanning;
   if (btnEnd) btnEnd.disabled = !pendingStart;
   // Highlight whichever marker the user needs next.
   btnStart.classList.toggle('is-next', !pendingStart && !btnStart.disabled && nowSeconds != null);
@@ -979,6 +1072,7 @@ async function clipsReadyToSend() {
 }
 
 async function sendQueue(mergeClips) {
+  const sourceUrl = downloadSource.value;
   const tabId = await getActiveTabId();
   const [clipsRes, state] = await Promise.all([
     chrome.runtime.sendMessage({ action: 'getTabClips', tabId }),
@@ -1004,6 +1098,8 @@ async function sendQueue(mergeClips) {
   setStatus('popup.status.sending');
   const result = await chrome.runtime.sendMessage({
     action: 'queueClips',
+    tabId,
+    sourceUrl,
     pageUrl,
     clips: payload,
     mergeClips,
@@ -1023,7 +1119,7 @@ async function boot() {
   void showShortcuts();
   await refreshClipboardUi();
   await refresh();
-  await refreshStreams();
+  await refreshStreams(true);
   pollTimer = setInterval(poll, 1000);
   void refreshFastServer();
   fastTimer = setInterval(refreshFastServer, 5000);

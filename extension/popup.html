@@ -62,6 +62,21 @@
     <p id="hintTop" class="tip" data-i18n="popup.hintTop" hidden></p>
   </section>
 
+  <section class="source-panel">
+    <div class="section-head">
+      <h2><label for="downloadSource" data-i18n="popup.source"></label> <span class="count" id="sourceCount">0</span></h2>
+      <button type="button" class="link" id="btnRescan">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6h-6M4 19v-6h6M5 8a8 8 0 0 1 14.4 1.2L20 11M4 13l.6 1.8A8 8 0 0 0 19 16"/></svg>
+        <span data-i18n="popup.rescan"></span>
+      </button>
+    </div>
+    <div class="source-row">
+      <select id="downloadSource"><option value="" data-i18n="popup.autoSource"></option></select>
+      <button type="button" id="btnSourceFull" class="btn" hidden data-i18n="popup.stream.full" data-i18n-title="popup.stream.fullTitle"></button>
+    </div>
+    <p id="emptySources" class="muted-hint" data-i18n="popup.emptySources"></p>
+  </section>
+
   <section class="clip-panel">
     <div class="section-head">
       <h2><span data-i18n="popup.clipsTitle"></span> <span id="clipCount" class="count" hidden></span></h2>

@@ -9,9 +9,10 @@ This document records flows that were fixed during development so they are not a
 | **Normal page with `<video>`** (YouTube, Vimeo, …) | **In Queue** | **Page URL** to yt-dlp (same as MeTube) — not auto-replaced by sniffed CDN URLs. |
 | **Shell pages** (`.php` / `.html` player) | **In Queue** | Needs a **usable** sniffed stream or `<video src>`; page URL alone would hit yt-dlp `php` extension errors. Use **Mit Schnitt** on a listed stream if queue fails. |
 | **Embed / iframe hosters** (StreamSB, Streamtape, …) | Mark times in iframe bar → popup → **Mit Schnitt** on a **detected stream** | Page URL is not downloadable; need `.m3u8` + Referer from sniffer |
-| **Queue buttons** (`In Queue einzeln/merged`) on embed pages | Auto-uses best **HLS stream** for the tab when available (`queueClips` → `queueStream`) | Avoids sending only the aggregator page URL |
+| **Automatic** on known players and `/e/<12-character ID>` pages | Use the active video or a detected stream | If the source is missing, prompt for playback and rescan before creating a job |
+| **Download source** | Select a playlist or media file in the popup for the current tab | The choice takes priority for both clip buttons and the video toolbar. Clear the list, switch to Automatic or reload the page to reset it. |
 
-Sniffer: `onBeforeSendHeaders` (primary) + `onCompleted` (fallback). Do not clear stream list on every `tabs.onUpdated` navigation — that broke detection.
+The sniffer uses `onBeforeSendHeaders` for the actual Referer and `onHeadersReceived` for media types. Rescanning also checks video elements and resource timing entries in each frame. Clear the session on main frame navigation and tab closure. Clearing it on every `tabs.onUpdated` event broke detection.
 
 **Clip selection:** checked clips are included in both separate and merged submissions. Unchecked clips stay in the list. The popup shows the combined duration of selected clips. Use Up/Down in a time field to adjust by one second or hold Shift for ten seconds. Enter commits the edit and Escape restores the saved time.
 

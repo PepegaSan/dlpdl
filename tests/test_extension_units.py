@@ -25,6 +25,83 @@ def _node(script: str, **modules: str) -> dict:
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
+def test_embed_alias_requires_a_real_stream_even_with_query_parameters():
+    result = _node('''
+import { needsSniffedStreamForPage, isDirectMediaStreamUrl, classifyMediaUrl } from __SNIFFER__;
+const base = 'https://player.example/e/abc123xyz789';
+const player = base + '/?token=demo&expiry=1&file=preview.m3u8';
+console.log(JSON.stringify({
+  embed: [base, player].map(needsSniffedStreamForPage),
+  reject: [isDirectMediaStreamUrl(player), classifyMediaUrl(player)],
+  regular: ['https://youtube.com/watch?v=example', 'https://vimeo.com/123456',
+            base + '/movie.mp4', base + '/master.m3u8'].map(needsSniffedStreamForPage),
+  media: [base + '/movie.mp4', base + '/master.m3u8'].map(url => isDirectMediaStreamUrl(url)),
+}));
+''', SNIFFER='media-sniffer.js')
+    assert result == {
+        'embed': [True, True], 'reject': [False, None],
+        'regular': [False] * 4, 'media': [True, True],
+    }
+
+
+def test_media_response_types_keep_extensionless_hls_and_exclude_chunks():
+    result = _node('''
+import { classifyMediaUrl, mediaKindFromResponse, usableStreams, preferBestStream } from __SNIFFER__;
+import { buildStreamJobPayload } from __JOBS__;
+const media = 'https://cdn.example/';
+const page = 'https://player.example/e/abc123xyz789';
+const response = (path, contentType, type = 'xmlhttprequest') => {
+  const url = media + path;
+  return { url, contentType, type, kind: mediaKindFromResponse(url, contentType, type) };
+};
+const manifest = 'application/vnd.apple.mpegurl; charset=utf-8';
+const list = usableStreams([
+  response('video', 'video/mp4', 'media'), response('playlist', manifest),
+  response('part.ts', manifest), response('chunk.m4s', 'video/mp4', 'media'),
+  response('part', 'video/mp4'), response('api.php', manifest), response('ad', 'text/html'),
+  { url: 'blob:https://player.example/abc.m3u8' },
+]);
+const picked = preferBestStream(list);
+const body = buildStreamJobPayload({ clipEncodeMode: 'exact' }, picked, page,
+    [{start: '1:02', end: '1:20'}], false);
+console.log(JSON.stringify({
+  kinds: ['list.m3u', 'master.m3u8?id=123', 'index.mpd'].map(path => classifyMediaUrl(media + path)),
+  kept: list.map(s => s.kind), url: body.url, page: body.page_url, mode: body.clip_encode_mode,
+  ffmpeg: JSON.parse(body.ytdl_options_overrides).external_downloader.m3u8,
+}));
+''', SNIFFER='media-sniffer.js', JOBS='jobs-client.js')
+    assert result == {
+        'kinds': ['hls', 'hls', 'dash'], 'kept': ['file', 'hls'],
+        'url': 'https://cdn.example/playlist', 'page': 'https://player.example/e/abc123xyz789',
+        'mode': 'exact', 'ffmpeg': 'ffmpeg',
+    }
+
+
+def test_manual_source_belongs_to_one_tab_and_is_cleared_on_navigation():
+    result = _node('''
+globalThis.chrome = { storage: { session: { get: async () => ({}), set: async () => {} } } };
+const { TabSessionStore } = await import(__SESSION__);
+const store = new TabSessionStore();
+await store.ready;
+const url = 'https://cdn.example/low.m3u8';
+for (const tab of [2, 3]) store.addStream(tab, { url, kind: 'hls' });
+store.selectStream(2, url);
+store.addStream(2, { url, kind: 'hls', ts: 15 });
+for (let i=0; i<35; i++) store.addStream(2, { url: url + '?id=' + i, kind: 'hls' });
+const chosen = id => store.streams(id).filter(s => s.selected).map(s => s.url);
+const before = [chosen(2), chosen(3)];
+const missing = store.selectStream(2, 'https://cdn.example/missing.mp4');
+store.clearTab(2);
+store.rememberHlsSegment(3, 'https://cdn.example/1.ts');
+store.clearStreams(3);
+console.log(JSON.stringify({ before, missing, after: chosen(2), last: store.lastHlsSegmentUrl(3) || null }));
+''', SESSION='tab-session.js')
+    assert result == {
+        'before': [['https://cdn.example/low.m3u8'], []],
+        'missing': False, 'after': [], 'last': None,
+    }
+
+
 def test_referer_keeps_the_players_own_referer_for_same_domain_cdns():
     res = _node('''
 import { httpHeadersForStream } from __HEADERS__;

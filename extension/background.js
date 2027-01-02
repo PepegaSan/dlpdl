@@ -17,8 +17,8 @@ import {
   isHlsEmbedPageUrl,
   isProgressiveCdnUrl,
   isSignedMediaUrl,
-  isLikelyPageShellUrl,
-  isUsableStreamUrl,
+  isUsableStream,
+  mediaKindFromResponse,
   isTokenizedHlsCdnUrl,
   needsSniffedStreamForPage,
   preferBestStream,
@@ -53,7 +53,7 @@ try {
 
 function updateBadge(tabId) {
   if (tabId == null || tabId < 0) return;
-  const count = session.streams(tabId).length;
+  const count = streamsForTab(tabId).length;
   try {
     chrome.action.setBadgeText({ tabId, text: count ? String(count) : '' });
   } catch {
@@ -64,15 +64,13 @@ function updateBadge(tabId) {
 function recordDetectedUrl(tabId, url, meta) {
   // The job UI can play finished files. Never record its token-bearing links.
   if (/\/api\/jobs\/[^/?#]+\/file(?:[?#]|$)/i.test(url)) return;
-  let kind = classifyMediaUrl(url);
-  if (!kind && isHlsSegmentUrl(url)) {
-    kind = 'hls-segment';
-  }
+  const kind = mediaKindFromResponse(url, meta.contentType, meta.type) || classifyMediaUrl(url);
   if (!kind) return;
   if (kind === 'hls-segment') {
     session.rememberHlsSegment(tabId, url);
     return;
   }
+  if (!isDirectMediaStreamUrl(url, meta.contentType, meta.type)) return;
   session.addStream(tabId, { url, kind, ...meta });
   lastMediaTabId = tabId;
   updateBadge(tabId);
@@ -103,25 +101,46 @@ function rememberTabCookies(tabId, url, cookieHeader) {
   }
 }
 
+// An opaque URL cannot be identified as media until the response arrives.
+// Retain only the request context, never cookies, for this short interval.
+const pendingHeaders = new Map();
+const responseTypes = ['media', 'xmlhttprequest', 'other'];
+
 function onBeforeSendHeaders(details) {
   const { tabId, url, requestHeaders, type } = details;
   if (tabId == null || tabId < 0) return;
   const headers = requestHeadersMap(requestHeaders);
   rememberTabCookies(tabId, url, headers.cookie || '');
-  recordDetectedUrl(tabId, url, {
-    type: type || '',
+  const context = {
     referer: headers.referer || headers.origin || '',
     origin: headers.origin || '',
     userAgent: headers['user-agent'] || '',
+  };
+  if (responseTypes.includes(type) && !classifyMediaUrl(url)) {
+    if (pendingHeaders.size >= 128) pendingHeaders.delete(pendingHeaders.keys().next().value);
+    pendingHeaders.set(details.requestId, context);
+  } else {
+    pendingHeaders.delete(details.requestId);
+  }
+  recordDetectedUrl(tabId, url, {
+    type: type || '',
+    ...context,
     cookie: headers.cookie || '',
     ts: Date.now(),
   });
 }
 
-function onCompleted(details) {
+function onMediaResponse(details) {
   const { tabId, url, type, initiator, documentUrl } = details;
-  if (tabId == null || tabId < 0) return;
-  const referer = initiator || documentUrl || '';
+  const context = pendingHeaders.get(details.requestId);
+  pendingHeaders.delete(details.requestId);
+  if (tabId == null || tabId < 0 || details.statusCode >= 300) return;
+  const previous = session.streams(tabId).find((s) => s.url === url);
+  const contentType = details.responseHeaders?.find((h) => h.name.toLowerCase() === 'content-type')?.value;
+  const kind = mediaKindFromResponse(url, contentType, type);
+  if (previous && !kind) return;
+  // initiator is only an origin. Never overwrite the actual request Referer.
+  const referer = context?.referer || previous?.referer || documentUrl || initiator || '';
   let origin = '';
   if (referer) {
     try {
@@ -132,16 +151,17 @@ function onCompleted(details) {
   }
   recordDetectedUrl(tabId, url, {
     type: type || '',
+    contentType,
     referer,
-    origin,
-    userAgent: '',
+    origin: context?.origin || previous?.origin || origin,
+    userAgent: context?.userAgent || '',
     ts: Date.now(),
   });
 }
 
 function normalizeStreamForQueue(stream) {
   if (!stream?.url) return stream;
-  if (isHlsPlaylistUrl(stream.url)) {
+  if (stream.kind === 'hls' || isHlsPlaylistUrl(stream.url)) {
     return { ...stream, kind: 'hls' };
   }
   if (isProgressiveCdnUrl(stream.url) || isSignedMediaUrl(stream.url)) {
@@ -161,7 +181,7 @@ function streamsForTab(tabId) {
   if (usable.length) return usable;
   const seg = session.lastHlsSegmentUrl(tabId);
   const guessed = seg ? guessPlaylistUrlFromSegment(seg) : null;
-  if (!guessed) return session.streams(tabId);
+  if (!guessed || !isDirectMediaStreamUrl(guessed)) return [];
   return [
     {
       url: guessed,
@@ -170,7 +190,7 @@ function streamsForTab(tabId) {
       referer: '',
       origin: '',
       userAgent: '',
-      ts: Date.now(),
+      ts: 0,
     },
   ];
 }
@@ -179,7 +199,7 @@ try {
   chrome.webRequest.onBeforeSendHeaders.addListener(
     (details) => {
       try {
-        onBeforeSendHeaders(details);
+        session.ready.then(() => onBeforeSendHeaders(details)).catch(() => {});
       } catch {
         /* never break the request */
       }
@@ -191,29 +211,33 @@ try {
   console.error('Clip-Direct: sniffer registration failed', err);
 }
 
-chrome.webRequest.onCompleted.addListener(
-  (details) => {
-    try {
-      onCompleted(details);
-    } catch {
-      /* ignore */
-    }
-  },
-  { urls: ['<all_urls>'] },
+// Read the MIME type as soon as the headers arrive. A large media request
+// may still be open when the user chooses the download source.
+chrome.webRequest.onHeadersReceived.addListener(
+  (details) => { session.ready.then(() => onMediaResponse(details)).catch(() => {}); },
+  { urls: ['<all_urls>'], types: responseTypes },
+  ['responseHeaders'],
+);
+
+chrome.webRequest.onErrorOccurred.addListener(
+  ({ requestId }) => { session.ready.then(() => pendingHeaders.delete(requestId)); },
+  { urls: ['<all_urls>'], types: responseTypes },
 );
 
 chrome.webRequest.onBeforeRequest.addListener(
   (details) => {
     if (details.type === 'main_frame' && details.tabId >= 0) {
-      session.clearTab(details.tabId);
-      updateBadge(details.tabId);
+      session.ready.then(() => {
+        session.clearTab(details.tabId);
+        updateBadge(details.tabId);
+      });
     }
   },
   { urls: ['<all_urls>'], types: ['main_frame'] },
 );
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  session.clearTab(tabId);
+  session.ready.then(() => session.clearTab(tabId));
 });
 
 async function activeTabId() {
@@ -601,7 +625,7 @@ async function queueStream(stream, pageUrl, clips, mergeClips, tabHint = null) {
       tabUrl,
     ),
   );
-  if (!isDirectMediaStreamUrl(enriched.url)) {
+  if (!isUsableStream(enriched)) {
     return {
       ok: false,
       errorKey: isEmbedShellUrl(enriched.url) ? 'error.embedShellNotStream' : 'error.hlsSegmentOnly',
@@ -657,174 +681,99 @@ async function queueStream(stream, pageUrl, clips, mergeClips, tabHint = null) {
   return result;
 }
 
-async function buildStreamFromVideoUrl(url, tabId, pageUrl) {
-  let referer = pageUrl || '';
-  try {
-    const tab = await chrome.tabs.get(tabId);
-    referer = tab.url || pageUrl || referer;
-  } catch {
-    /* ignore */
+// Runs in the isolated world of each frame. Query existing resources only,
+// including playlists that loaded before the extension or worker was reloaded.
+function readFrameSources() {
+  const sources = new Set();
+  const videos = Array.from(document.querySelectorAll('video'))
+    .sort((a, b) => Number(a.paused) - Number(b.paused)
+      || b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight);
+  for (const video of videos) {
+    sources.add(video.currentSrc);
+    sources.add(video.src);
+    for (const child of video.querySelectorAll('source')) sources.add(child.src);
   }
+  const resources = performance.getEntriesByType('resource')
+    .filter((e) => /^(?:fetch|xmlhttprequest|video|audio|other)$/.test(e.initiatorType)
+      && /(?:\.m3u8?|m3u8%2f|(?:format|type)=m3u8|\.mpd|\.mp4|\.webm|\.mkv|\.mov|\.m4a|\.mp3)/i.test(e.name))
+    .map((e) => e.name);
   return {
-    url,
-    kind: classifyMediaUrl(url) || 'file',
-    referer,
-    origin: '',
-    userAgent: '',
-    ts: Date.now(),
+    referer: location.href,
+    active: videos[0]?.currentSrc || '',
+    sources: [...sources].filter((s) => /^https?:\/\//i.test(s)).slice(0, 30),
+    resources: [...new Set(resources)].slice(0, 250),
   };
 }
 
-async function streamFromActiveVideo(tabId, pageUrl) {
-  if (tabId == null || tabId < 0) {
-    return null;
-  }
-
-  const pickUrl = (url) => (url && isDirectMediaStreamUrl(url) ? url : null);
-
-  const res = await forwardToTab(tabId, { action: 'getVideoMediaUrl' });
-  const fromMessage = pickUrl(res?.ok ? res.url : null);
-  if (fromMessage) {
-    return buildStreamFromVideoUrl(fromMessage, tabId, pageUrl);
-  }
-
+async function scanTabSources(tabId) {
+  if (tabId == null || tabId < 0) return null;
+  let frames;
   try {
-    const results = await chrome.scripting.executeScript({
-      target: { tabId, allFrames: true },
-      func: () => {
-        function candidateUrls(video) {
-          const urls = [];
-          const push = (u) => {
-            if (u && typeof u === 'string') urls.push(u);
-          };
-          push(video.currentSrc);
-          push(video.src);
-          for (const s of video.querySelectorAll('source')) push(s.src);
-          push(video.getAttribute('data-src'));
-          push(video.getAttribute('data-url'));
-          return urls.filter((u) => !u.startsWith('blob:') && !u.startsWith('data:'));
-        }
-        function looksLikeMedia(u) {
-          if (!u || typeof u !== 'string') return false;
-          try {
-            const host = new URL(u).hostname.toLowerCase();
-            if (/dood\.video|doodstream|emturbovid|turboviplay/.test(host)) return false;
-          } catch { return false; }
-          const l = u.toLowerCase();
-          if (l.startsWith('blob:') || l.startsWith('data:')) return false;
-          if (/\.(ts|m4s)(\?|$)/.test(l) && !l.includes('.m3u8')) return false;
-          if (/\.m3u8|m3u8%2f|\.mp4|\.webm|cloudatacdn\.com/.test(l)) return true;
-          try {
-            const parsed = new URL(u);
-            // Skip script/control endpoints (e.g. remote_control.php): the real
-            // media is a separate request whose path ends in a media extension.
-            if (parsed.pathname.toLowerCase().endsWith('.php')) return false;
-            const q = parsed.searchParams;
-            if (q.has('token') && (q.has('expiry') || q.has('expires'))) return true;
-          } catch { /* ignore */ }
-          return false;
-        }
-        function findM3u8InPage() {
-          const found = [];
-          const re = /https?:\/\/[^\s"'<>\\]+\.m3u8(?:\?[^\s"'<>\\]*)?/gi;
-          const html = document.documentElement?.innerHTML || '';
-          let m;
-          while ((m = re.exec(html)) !== null) {
-            found.push(m[0].replace(/\\/g, ''));
-          }
-          return found.find(looksLikeMedia) || null;
-        }
-        const videos = Array.from(document.querySelectorAll('video'));
-        let best = null;
-        let bestArea = 0;
-        for (const video of videos) {
-          let area = 0;
-          try {
-            area = video.clientWidth * video.clientHeight;
-          } catch {
-            /* ignore */
-          }
-          if (area < bestArea) continue;
-          const urls = candidateUrls(video);
-          const media = urls.find(looksLikeMedia);
-          if (media) {
-            best = media;
-            bestArea = area;
-          }
-        }
-        return best || findM3u8InPage();
-      },
-    });
-    for (const row of results || []) {
-      const url = pickUrl(row?.result);
-      if (url) {
-        return buildStreamFromVideoUrl(url, tabId, pageUrl);
-      }
-    }
+    frames = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: readFrameSources });
   } catch {
-    /* scripting blocked on some pages */
+    return null; // e.g. browser settings pages
   }
-
-  return null;
+  const known = new Set(session.streams(tabId).map((s) => s.url));
+  const active = [];
+  for (const { result } of frames) {
+    if (!result || !/^https?:\/\//i.test(result.referer)) continue;
+    const frame = new URL(result.referer);
+    frame.hash = '';
+    if (result.active) active.push(result.active);
+    for (const url of [...result.resources, ...result.sources]) {
+      if (known.has(url) || !isDirectMediaStreamUrl(url)) continue;
+      known.add(url);
+      const referer = new URL(url).origin === frame.origin ? frame.href : frame.origin + '/';
+      recordDetectedUrl(tabId, url, { referer, ts: Date.now() });
+    }
+  }
+  const available = streamsForTab(tabId);
+  return available.find((s) => active.includes(s.url)) || null;
 }
 
 async function pickStreamForShellPage(tabId, pageUrl) {
-  const fromVideo = await streamFromActiveVideo(tabId, pageUrl);
-  if (fromVideo?.url && isDirectMediaStreamUrl(fromVideo.url)) {
-    return normalizeStreamForQueue(fromVideo);
+  const active = await scanTabSources(tabId);
+  if (active) return active;
+  const observed = preferBestStream(usableStreams(session.streams(tabId)));
+  if (observed) return observed;
+  // Some pages only expose the manifest in inline player configuration.
+  const res = await forwardToTab(tabId, { action: 'getVideoMediaUrl' });
+  if (res?.ok && isDirectMediaStreamUrl(res.url)) {
+    return { url: res.url, kind: classifyMediaUrl(res.url), referer: pageUrl };
   }
-
-  let sniffed = preferBestStream(session.streams(tabId));
-  if (sniffed?.url && !isDirectMediaStreamUrl(sniffed.url)) {
-    sniffed = null;
-  }
-  if (!sniffed?.url) {
-    const seg = session.lastHlsSegmentUrl(tabId);
-    const guessed = seg ? guessPlaylistUrlFromSegment(seg) : null;
-    if (guessed) {
-      sniffed = {
-        url: guessed,
-        kind: 'hls',
-        referer: pageUrl || '',
-        inferredPlaylist: true,
-        ts: Date.now(),
-      };
-    }
-  }
-  if (sniffed?.url) {
-    return normalizeStreamForQueue(sniffed);
-  }
-  if (fromVideo?.url && isDirectMediaStreamUrl(fromVideo.url)) {
-    return normalizeStreamForQueue(fromVideo);
-  }
-  return null;
+  return preferBestStream(streamsForTab(tabId));
 }
 
-async function queueClips(pageUrl, clips, mergeClips, tabHint = null) {
-  if (!clips?.length) {
-    return { ok: false, error: 'no_clips' };
+async function queuePageOrStream(tabId, pageUrl, clips, mergeClips, sourceUrl) {
+  await session.ready;
+  const available = streamsForTab(tabId);
+  const preferred = sourceUrl ?? available.find((s) => s.selected)?.url;
+  if (preferred) {
+    const picked = available.find((s) => s.url === preferred);
+    if (!picked) return { ok: false, errorKey: 'error.sourceUnavailable' };
+    return queueStream(picked, pageUrl, clips, mergeClips, tabId);
   }
-  const settings = await loadQueueSettings();
-  const tabId = await tabIdForQueue(tabHint);
-
-  // MeTube behaviour: page URL for sites with yt-dlp extractors (YouTube, Vimeo, …).
-  // Shell .php pages and HLS-only embeds (turboviplay, emturbovid) need a sniffed stream.
-  if (!needsSniffedStreamForPage(pageUrl)) {
-    const body = buildPageJobPayload(settings, pageUrl, clips, !!mergeClips);
-    const result = await postJob(settings, body, tabId);
-    if (result.ok) await maybeOpenUi(settings);
-    return result;
-  }
-
-  const stream = await pickStreamForShellPage(tabId, pageUrl);
-  if (stream?.url && isDirectMediaStreamUrl(stream.url)) {
+  if (needsSniffedStreamForPage(pageUrl)) {
+    const stream = await pickStreamForShellPage(tabId, pageUrl);
+    if (!isUsableStream(stream)) {
+      return {
+        ok: false,
+        errorKey: isHlsEmbedPageUrl(pageUrl) ? 'error.hlsEmbedNoStream' : 'error.shellPagePhp',
+      };
+    }
     return queueStream(stream, pageUrl, clips, mergeClips, tabId);
   }
+  // Keep the site's extractor for ordinary pages such as YouTube and Vimeo.
+  const settings = await loadQueueSettings();
+  const body = buildPageJobPayload(settings, pageUrl, clips, !!mergeClips);
+  const result = await postJob(settings, body, tabId);
+  if (result.ok) await maybeOpenUi(settings);
+  return result;
+}
 
-  return {
-    ok: false,
-    errorKey: isHlsEmbedPageUrl(pageUrl) ? 'error.hlsEmbedNoStream' : 'error.shellPagePhp',
-  };
+async function queueClips(pageUrl, clips, mergeClips, tabHint = null, sourceUrl) {
+  if (!clips?.length) return { ok: false, error: 'no_clips' };
+  return queuePageOrStream(await tabIdForQueue(tabHint), pageUrl, clips, mergeClips, sourceUrl);
 }
 
 async function queueFromPage(pageUrl, tabHint) {
@@ -832,43 +781,19 @@ async function queueFromPage(pageUrl, tabHint) {
   let resolvedPage = pageUrl || '';
   if (!resolvedPage && tabId != null) {
     try {
-      const tab = await chrome.tabs.get(tabId);
-      resolvedPage = tab.url || '';
+      resolvedPage = (await chrome.tabs.get(tabId)).url || '';
     } catch {
       /* ignore */
     }
   }
+  await session.ready;
   const clips = session.clipEntry(tabId)?.clips || [];
   const valid = selectedClips(clips);
-  // Checked clips that are all invalid (end <= start) must not fall through to a full download.
+  // Checked clips that are all invalid must not fall through to a full download.
   if (!valid.length && clips.some((c) => clipHasTimes(c) && c.includeInMerge !== false)) {
     return { ok: false, errorKey: 'error.invalidClipRange' };
   }
-
-  // Same split as popup Queue: YouTube & Co. use the page URL; embed/CDN
-  // pages must use the sniffed stream.
-  if (!needsSniffedStreamForPage(resolvedPage)) {
-    if (valid.length) {
-      return queueClips(resolvedPage, valid, false, tabId);
-    }
-    const settings = await loadQueueSettings();
-    const body = buildPageJobPayload(settings, resolvedPage, [], false);
-    const result = await postJob(settings, body, tabId);
-    if (result.ok) await maybeOpenUi(settings);
-    return result;
-  }
-
-  const stream = await pickStreamForShellPage(tabId, resolvedPage);
-  if (stream?.url && isDirectMediaStreamUrl(stream.url)) {
-    return queueStream(stream, resolvedPage, valid, false, tabId);
-  }
-  if (valid.length) {
-    return queueClips(resolvedPage, valid, false, tabId);
-  }
-  return {
-    ok: false,
-    errorKey: isHlsEmbedPageUrl(resolvedPage) ? 'error.hlsEmbedNoStream' : 'error.shellPagePhp',
-  };
+  return queuePageOrStream(tabId, resolvedPage, valid, false);
 }
 
 async function sendToAllFrames(tabId, payload) {
@@ -952,7 +877,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg?.action === 'queueClips') {
-    queueClips(msg.pageUrl, msg.clips, msg.mergeClips, sender?.tab?.id ?? msg.tabId)
+    queueClips(msg.pageUrl, msg.clips, msg.mergeClips, sender?.tab?.id ?? msg.tabId, msg.sourceUrl)
       .then(sendResponse)
       .catch((err) => sendResponse({ ok: false, error: String(err?.message || err) }));
     return true;
@@ -1005,6 +930,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg?.action === 'getTabClips') {
     (async () => {
+      await session.ready;
       const tabId = msg.tabId ?? (await activeTabId());
       sendResponse({ ok: true, tabClips: session.clipEntry(tabId) });
     })();
@@ -1188,16 +1114,34 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg?.action === 'selectStream') {
+    (async () => {
+      await session.ready;
+      const tabId = sender?.tab?.id ?? msg.tabId ?? (await activeTabId());
+      const selected = streamsForTab(tabId).find((s) => s.url === msg.url);
+      if (msg.url && !selected) {
+        sendResponse({ ok: false, errorKey: 'error.sourceUnavailable' });
+        return;
+      }
+      if (selected?.inferredPlaylist) session.addStream(tabId, selected);
+      sendResponse({ ok: session.selectStream(tabId, msg.url) });
+    })().catch((e) => sendResponse({ ok: false, error: String(e) }));
+    return true;
+  }
+
   if (msg?.action === 'getDetectedStreams') {
     (async () => {
+      await session.ready;
       const tabId = msg.tabId ?? (await activeTabId());
+      if (msg.scan) await scanTabSources(tabId);
       sendResponse({ ok: true, streams: streamsForTab(tabId) });
-    })();
+    })().catch((e) => sendResponse({ ok: false, error: String(e) }));
     return true;
   }
 
   if (msg?.action === 'clearDetectedStreams') {
     (async () => {
+      await session.ready;
       const tabId = msg.tabId ?? (await activeTabId());
       if (tabId != null) {
         session.clearStreams(tabId);

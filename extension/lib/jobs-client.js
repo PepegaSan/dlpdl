@@ -123,7 +123,7 @@ function htmlPageUrl(url) {
 function streamOverrides(stream, pageUrl, tabUrl, tabCookies = '') {
   const headers = httpHeadersForStream(stream, pageUrl, tabUrl, tabCookies);
   const overrides = { http_headers: headers };
-  const hls = isHlsPlaylistUrl(stream.url || '');
+  const hls = stream.kind === 'hls' || isHlsPlaylistUrl(stream.url || '');
   if (hls) {
     overrides.hls_use_mpegts = true;
     overrides.external_downloader = { m3u8: 'ffmpeg' };

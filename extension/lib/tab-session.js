@@ -23,14 +23,14 @@ export class TabSessionStore {
   #clipTimer = null;
 
   constructor() {
-    chrome.storage.session.get([STREAMS_KEY, CLIPS_KEY]).then((data) => {
+    this.ready = chrome.storage.session.get([STREAMS_KEY, CLIPS_KEY]).then((data) => {
       const streams = data[STREAMS_KEY] || {};
       const clips = data[CLIPS_KEY] || {};
       for (const [id, list] of Object.entries(streams)) {
-        this.streamsByTab[Number(id)] = list;
+        this.streamsByTab[Number(id)] ??= list;
       }
       for (const [id, entry] of Object.entries(clips)) {
-        this.clipsByTab[Number(id)] = entry;
+        this.clipsByTab[Number(id)] ??= entry;
       }
     }).catch(() => {});
   }
@@ -76,16 +76,26 @@ export class TabSessionStore {
     // Fragment floods (.mp4 CMAF chunks, signed segment URLs) must not push the playlist out.
     while (list.length > MAX_STREAMS) {
       let victim = list.length - 1;
-      while (victim >= 0 && list[victim].kind === 'hls') victim -= 1;
-      list.splice(victim >= 0 ? victim : list.length - 1, 1);
+      while (victim >= 0 && (list[victim].kind === 'hls' || list[victim].selected)) victim -= 1;
+      if (victim < 0) victim = list.findLastIndex((s) => !s.selected);
+      list.splice(victim, 1);
     }
     this.streamsByTab[tabId] = list;
     this.#scheduleStreams();
   }
 
+  selectStream(tabId, url) {
+    const list = this.streams(tabId);
+    if (url && !list.some((s) => s.url === url)) return false;
+    for (const stream of list) stream.selected = stream.url === url;
+    this.#scheduleStreams();
+    return true;
+  }
+
   clearStreams(tabId) {
     if (tabId == null || tabId < 0) return;
     this.streamsByTab[tabId] = [];
+    delete this.lastHlsSegmentUrlByTab[tabId];
     this.#scheduleStreams();
   }
 

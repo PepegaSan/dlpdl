@@ -27,10 +27,18 @@ export const EMBED_SHELL_HOST_SUFFIXES = [
   'turboviplay.com',
 ];
 
+// Player aliases change hosts. Only match the short embed route, never a
+// playlist or file under the same origin (including /e/<id>/index.m3u8).
+function isEmbedRoute(path) {
+  return /^\/e\/[a-z0-9_-]{12}\/?$/i.test(path);
+}
+
 export function isEmbedShellUrl(url) {
   if (!url) return false;
   try {
-    const host = new URL(url).hostname.replace(/^www\./i, '').toLowerCase();
+    const parsed = new URL(url);
+    if (isEmbedRoute(parsed.pathname)) return true;
+    const host = parsed.hostname.replace(/^www\./i, '').toLowerCase();
     return EMBED_SHELL_HOST_SUFFIXES.some(
       (suffix) => host === suffix || host.endsWith(`.${suffix}`),
     );
@@ -71,7 +79,7 @@ export function looksLikeDirectMediaUrl(url) {
   if (u.startsWith('blob:') || u.startsWith('data:')) return false;
   if (!/^https?:\/\//i.test(u)) return false;
   if (/\.(ts|m4s)(\?|$)/.test(u) && !u.includes('.m3u8')) return false;
-  if (/\.m3u8|m3u8%2f|format=m3u8|type=m3u8/.test(u)) return true;
+  if (isHlsPlaylistUrl(url)) return true;
   if (/\.(mp4|webm|mkv|mov)(\?|$|&|\/|#)/.test(u)) return true;
   if (isProgressiveCdnUrl(url)) return true;
   if (isSignedMediaUrl(url)) return true;
@@ -79,10 +87,23 @@ export function looksLikeDirectMediaUrl(url) {
 }
 
 /** Stream URL safe to send to the download server (never an embed page). */
-export function isDirectMediaStreamUrl(url) {
-  if (!url || isEmbedShellUrl(url) || isControlScriptUrl(url)) return false;
-  if (isHlsPlaylistUrl(url)) return true;
-  return isUsableStreamUrl(url);
+export function isDirectMediaStreamUrl(url, contentType = '', requestType = '') {
+  if (!/^https?:\/\//i.test(url) || isEmbedShellUrl(url) || isControlScriptUrl(url)) return false;
+  return isUsableStreamUrl(url) || !!mediaKindFromResponse(url, contentType, requestType);
+}
+
+// Some players fetch a manifest from an extensionless endpoint. A generic
+// video/* XHR can just be a single fragment, so require a native media request.
+export function mediaKindFromResponse(url, contentType, requestType) {
+  if (!contentType || isHlsSegmentUrl(url) || isControlScriptUrl(url) || isEmbedShellUrl(url)) return null;
+  const mime = contentType.split(';', 1)[0].trim().toLowerCase();
+  if (/^(?:application|audio)\/(?:vnd\.apple\.mpegurl|x-mpegurl|mpegurl)$/.test(mime)) return 'hls';
+  if (requestType === 'media' && /^video\/(?:mp4|webm|quicktime|x-matroska)$/.test(mime)) return 'file';
+  return null;
+}
+
+export function isUsableStream(stream) {
+  return !!stream?.url && isDirectMediaStreamUrl(stream.url, stream.contentType, stream.type);
 }
 
 export function isHlsSegmentUrl(url) {
@@ -111,7 +132,7 @@ export function isHlsPlaylistUrl(url) {
   }
   const low = url.toLowerCase();
   return (
-    /\.m3u8(\?|$|&)/i.test(low)
+    /\.m3u8?(?:[?&#]|$)/i.test(low)
     || low.includes('m3u8%2f')
     || low.includes('format=m3u8')
     || low.includes('type=m3u8')
@@ -184,7 +205,7 @@ export function classifyMediaUrl(url) {
     return null;
   }
 
-  if (isControlScriptUrl(url)) {
+  if (isControlScriptUrl(url) || isEmbedRoute(pathname)) {
     return null;
   }
 
@@ -246,20 +267,11 @@ export function pickStreamForDownload(streams) {
     return null;
   }
 
-  const playlists = list.filter((s) => s?.url && isHlsPlaylistUrl(s.url));
-  if (playlists.length) {
-    const order = ['hls'];
-    for (const kind of order) {
-      const hit = playlists.find((s) => s.kind === kind || isHlsPlaylistUrl(s.url));
-      if (hit) return hit;
-    }
-    return playlists[0];
-  }
+  const playlist = list.find((s) => isUsableStream(s) && (s.kind === 'hls' || isHlsPlaylistUrl(s.url)));
+  if (playlist) return playlist;
 
   const files = list.filter(
-    (s) => s?.url
-      && classifyMediaUrl(s.url) === 'file'
-      && !isEmbedShellUrl(s.url),
+    (s) => isUsableStream(s) && (s.kind === 'file' || classifyMediaUrl(s.url) === 'file'),
   );
   const progressive = files.find((s) => isProgressiveCdnUrl(s.url));
   if (progressive) return progressive;
@@ -282,7 +294,7 @@ export function pickStreamForDownload(streams) {
     }
   }
 
-  return list.find((s) => s?.url && isDirectMediaStreamUrl(s.url)) || null;
+  return list.find(isUsableStream) || null;
 }
 
 export function isLikelyPageShellUrl(pageUrl) {
@@ -297,26 +309,9 @@ export function isLikelyPageShellUrl(pageUrl) {
   }
 }
 
-/** HLS-only embed players (no yt-dlp extractor) — queue must use sniffed stream. */
-const HLS_EMBED_HOST_SUFFIXES = [
-  'turboviplay.com',
-  'emturbovid.com',
-  'dood.video',
-  'doodstream.com',
-];
-
+/** Embed players without a page extractor need the actual media resource. */
 export function isHlsEmbedPageUrl(pageUrl) {
-  if (!pageUrl) {
-    return false;
-  }
-  try {
-    const host = new URL(pageUrl).hostname.replace(/^www\./i, '').toLowerCase();
-    return HLS_EMBED_HOST_SUFFIXES.some(
-      (suffix) => host === suffix || host.endsWith(`.${suffix}`),
-    );
-  } catch {
-    return false;
-  }
+  return isEmbedShellUrl(pageUrl);
 }
 
 /**
@@ -385,5 +380,5 @@ export function isUsableStreamUrl(url) {
 }
 
 export function usableStreams(streams) {
-  return (streams || []).filter((s) => s?.url && isDirectMediaStreamUrl(s.url));
+  return (streams || []).filter(isUsableStream);
 }
