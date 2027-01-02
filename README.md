@@ -63,7 +63,8 @@ Open **http://localhost:8090/** for the web UI.
 - Choose **Add link** for a video page or direct media URL. Enter a file name and time range if needed. Leave both times blank to download the whole video. For sites that need browser headers or an embedded player, use the extension.
 - Filter by status, search by title or source, and expand a row for details. The play button previews a finished clip when the browser supports its format.
 - **Auto-save to PC** is on by default for both PC and NAS jobs. Keep the queue visible and allow multiple browser downloads if prompted. **Save** always lets you request a copy manually. A NAS subfolder only changes where the server writes the file.
-- Removing a finished job keeps the server file by default. Check **Also delete file from server** to delete it. Restart the backend after updating to enable list-only removal.
+- **Clear list** removes finished, failed and cancelled jobs on the current server, including entries hidden by search or filters. Running and queued jobs stay in the list. The confirmation covers only the jobs present and finished when it opened.
+- Server file deletion is checked by default for single and bulk removal. Uncheck it to keep server copies. Copies already saved on your PC are unaffected.
 
 ## Chrome extension
 

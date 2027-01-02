@@ -120,7 +120,7 @@ main { padding: 42px 0 64px; }
 .notice button { height: 34px; font-size: 13px; color: var(--text); }
 .error, .delete:hover { color: var(--red); }
 .notice.error, .delete:hover { background: #301f29; border-color: #57303c; }
-.toolbar { justify-content: space-between; gap: 16px; margin-bottom: 16px; }
+.toolbar { justify-content: space-between; gap: 16px; margin-bottom: 16px; flex-wrap: wrap; }
 #filters { gap: 6px; }
 #filters button {
   background: transparent;
@@ -137,11 +137,14 @@ main { padding: 42px 0 64px; }
 .count { font-size: 12px; background: #202733; border-radius: 6px; min-width: 21px; padding: 1px 5px; font-variant-numeric: tabular-nums; }
 [aria-pressed="true"] .count { background: #20473e; }
 .tools { gap: 9px; }
-.search { position: relative; }
+.search { position: relative; min-width: 0; }
 .search input { padding-left: 37px; width: 226px; font-size: 13px; }
 .search svg { position: absolute; left: 12px; color: var(--muted); pointer-events: none; }
 #refresh { background: var(--field); }
 #refresh:hover { background: #222c3a; }
+#clearList { font-size: 13px; background: var(--field); color: #d3dae5; }
+#clearList:hover:enabled { color: var(--red); background: #301f29; border-color: #57303c; }
+#clearList .icon { width: 16px; }
 
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 15px; }
 .grid {
@@ -253,7 +256,10 @@ form input, form select { font-size: 14px; font-weight: 400; width: 100%; }
 .range + .note { margin-top: -10px; }
 .buttons { gap: 10px; justify-content: flex-end; margin-top: 4px; flex-wrap: wrap; }
 #removeName { overflow-wrap: anywhere; font-weight: 600; }
-#deleteChoice { display: flex; align-items: center; gap: 9px; }
+#removeScope { margin-top: -12px; }
+#deleteChoice { display: flex; align-items: center; gap: 9px; cursor: pointer; }
+#deleteChoice:has(:checked) { color: #ffb8be; }
+#deleteFile { accent-color: #c33b53; }
 .danger { background: #af354a; border-color: #d24d5d; color: #fff; }
 .danger:hover { background: #bd4157; border-color: #e56072; }
 #previewDialog { width: min(850px, 94%); padding: 17px; }
@@ -270,7 +276,6 @@ video { display: block; width: 100%; max-height: 70vh; border-radius: 8px; backg
   .grid { grid-template-columns: minmax(0, 1fr) 155px 190px; gap: 18px; padding-inline: 16px; }
   time, #columns span:nth-child(3) { display: none; }
   .detail { padding-left: 76px; }
-  .toolbar { flex-wrap: wrap; }
   .search input { width: 190px; }
   #filters { gap: 2px; }
   #filters button { padding: 0 8px; gap: 6px; }
@@ -309,6 +314,8 @@ video { display: block; width: 100%; max-height: 70vh; border-radius: 8px; backg
   dialog { padding: 20px; }
 }
 @media (max-width: 470px) {
+  .tools { gap: 6px; }
+  #clearList { padding-inline: 9px; }
   .server { font-size: 0; gap: 0; }
   .heading { column-gap: 6px; }
   .primary { padding-inline: 10px; }
@@ -324,6 +331,9 @@ video { display: block; width: 100%; max-height: 70vh; border-radius: 8px; backg
   .actions button, .actions a { padding-inline: 7px; font-size: 12px; gap: 4px; }
 }
 @media (max-width: 370px) {
+  #clearList .icon { display: none; }
+  .search input { font-size: 12px; padding-right: 6px; }
+  #removeDialog .buttons button { padding-inline: 9px; font-size: 13px; }
   .actions :is(button,a):not(.square) .icon { display: none; }
   h1 { font-size: 21px; }
   .wrap { width: calc(100% - 22px); }

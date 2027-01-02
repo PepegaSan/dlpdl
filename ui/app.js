@@ -11,6 +11,7 @@ const statusIcons = {
 };
 
 let jobs = [];
+let listRevision = 0;
 let canDismiss = false;
 let loaded = false;
 let filter = 'all';
@@ -119,7 +120,7 @@ async function saveReady() {
   const run = () => {
     if (!autoEnabled() || document.hidden) return;
     const ids = claimedJobs();
-    const pending = jobs.filter(j => downloadable(j) && !ids.has(j.id));
+    const pending = jobs.filter(j => downloadable(j) && !busy.has(j.id) && !ids.has(j.id));
     if (!pending.length) return;
     const job = pending[0];
     setClaim(job.id, true);
@@ -228,7 +229,7 @@ function createRow(job) {
         preview(current);
         break;
       case 'cancel':
-        void changeJob(current, 'cancel');
+        void changeJobs([current], () => 'cancel');
         break;
       case 'remove':
         confirmRemoval(current);
@@ -323,6 +324,7 @@ function render() {
     button.hidden = key === 'cancelled' && !count && filter !== key;
   }
   const visible = filtered.filter(j => filter === 'all' || jobGroup(j) === filter);
+  $('#clearList').disabled = connection !== 'online' || busy.size > 0 || !jobs.some(removable);
   const ids = new Set(visible.map(job => job.id));
   for (const [id, row] of rows) {
     if (ids.has(id)) continue;
@@ -360,39 +362,94 @@ function preview(job) {
   video.play().catch(() => { /* Native controls allow manual playback. */ });
 }
 
-async function changeJob(job, action) {
-  if (busy.has(job.id)) return;
-  busy.add(job.id);
+function removable(job) {
+  return ['ready', 'error', 'cancelled'].includes(job.status) && !busy.has(job.id);
+}
+
+// Use the existing per-job APIs. Limit concurrent requests on the NAS and
+// refresh once at the end, even if an individual file was locked.
+async function changeJobs(targets, actionFor) {
+  const pending = targets.filter(job => !busy.has(job.id));
+  if (!pending.length) return;
+  for (const job of pending) busy.add(job.id);
   $('#actionError').hidden = true;
   render();
-  try {
-    const path = jobPath(job.id);
-    if (action === 'delete') await api(path, 'DELETE');
-    else await api(path + '/' + action, 'POST', {});
-    if (action !== 'cancel') setClaim(job.id, false);
-  } catch (err) {
-    showError(action === 'delete' && err.status === 409 ? t('deleteFailed') : errorMessage(err));
-  } finally {
-    busy.delete(job.id);
-    render();
-    void refresh();
+  const removed = new Set();
+  const failures = [];
+  const queue = pending.values();
+  async function worker() {
+    for (const job of queue) {
+      const path = jobPath(job.id);
+      const action = actionFor(job);
+      try {
+        if (action === 'delete') await api(path, 'DELETE');
+        else await api(path + '/' + action, 'POST', {});
+        if (action !== 'cancel') removed.add(job.id);
+      } catch (err) {
+        failures.push(action === 'delete' && err.status === 409 ? t('deleteFailed') : errorMessage(err));
+      }
+    }
   }
+  await Promise.all(Array.from({ length: Math.min(pending.length, 4) }, worker));
+  for (const job of pending) busy.delete(job.id);
+  if (removed.size) {
+    listRevision++;
+    jobs = jobs.filter(j => !removed.has(j.id));
+    const claims = claimedJobs();
+    for (const id of removed) claims.delete(id);
+    localStorage.setItem(CLAIMED_KEY, JSON.stringify([...claims]));
+  }
+  if (failures.length) {
+    showError(pending.length === 1 ? failures[0] : t('clearFailed', {
+      failed: failures.length, total: pending.length, reason: failures[0],
+    }));
+  }
+  render();
+  void refresh();
 }
 
 function updateRemoveDialog() {
+  const { bulk, fileCount } = removal;
   const removeFile = $('#deleteFile').checked;
   const btn = $('#confirmRemove');
   btn.className = removeFile ? 'danger' : 'primary';
-  btn.textContent = t(removeFile ? 'delete' : 'dismiss');
-  $('#removeHint').textContent = t(removeFile ? 'deleteHint' : removal.job.filename ? 'keepHint' : 'removeHint');
+  const keepLabel = bulk ? 'clearList' : 'dismiss';
+  const deleteLabel = bulk ? (fileCount === 1 ? 'clearDeleteOne' : 'clearDelete') : 'delete';
+  btn.textContent = t(removeFile ? deleteLabel : keepLabel);
+  let hint = bulk ? 'clearNoFiles' : 'removeHint';
+  if (fileCount) {
+    if (removeFile) hint = fileCount === 1 ? 'deleteHint' : 'deleteFilesHint';
+    else hint = bulk ? 'keepFilesHint' : 'keepHint';
+  }
+  $('#removeHint').textContent = t(hint);
 }
 
-function confirmRemoval(job) {
-  removal = { job, canDismiss };
-  $('#removeName').textContent = title(job);
-  // A legacy backend only has DELETE. Never imply that it will keep the file.
-  $('#deleteChoice').hidden = !job.filename || !canDismiss;
-  $('#deleteFile').checked = !!job.filename && !canDismiss;
+function confirmRemoval(job = null) {
+  // Snapshot all finished jobs before confirmation. Filters only affect the
+  // view. New arrivals and jobs finishing while the dialog is open are excluded.
+  const bulk = !job;
+  const targets = (bulk ? jobs : [job]).filter(removable);
+  if (!targets.length || connection !== 'online') return;
+  const fileCount = targets.filter(j => canDismiss ? downloadable(j) : j.filename).length;
+  removal = { targets, bulk, fileCount, canDismiss };
+  $('#removeTitle').textContent = t(bulk ? 'clearTitle' : 'removeTitle');
+  const scope = $('#removeScope');
+  scope.hidden = !bulk;
+  scope.textContent = '';
+  if (bulk) {
+    const n = targets.length;
+    const entries = t(n === 1 ? 'entryOne' : 'entryMany', { n });
+    const files = t(fileCount === 1 ? 'fileOne' : 'fileMany', { n: fileCount });
+    $('#removeName').textContent = entries + ' · ' + files;
+    const hidden = targets.some(j => !rows.has(j.id));
+    scope.textContent = (hidden ? t('clearFiltered') + ' ' : '') + t('clearScope');
+  } else {
+    $('#removeName').textContent = title(job);
+  }
+  // Legacy backends only support DELETE. Never offer to keep the files there.
+  $('#deleteChoice').hidden = !fileCount || !canDismiss;
+  $('#deleteChoice span').textContent = t(fileCount > 1 ? 'deleteFiles' : 'deleteFile');
+  $('#deleteFile').checked = fileCount > 0;
   updateRemoveDialog();
   $('#removeDialog').showModal();
 }
@@ -469,7 +526,11 @@ async function refresh() {
   clearTimeout(pollTimer);
   loading = true;
   try {
+    const revision = listRevision;
     const data = await api('/api/jobs');
+    // A poll started before a removal must not bring those jobs back or
+    // trigger another automatic browser download for a removed entry.
+    if (revision !== listRevision) return;
     if (!Array.isArray(data.jobs)) throw new Error('Invalid job list');
     jobs = data.jobs.sort((a, b) => b.created_at - a.created_at);
     canDismiss = data.can_dismiss === true;
@@ -574,14 +635,21 @@ async function boot() {
     $('#modeRow').hidden = !($('#start').value.trim() || $('#end').value.trim());
   };
   $('#addForm').onsubmit = submitLink;
+  $('#clearList').onclick = () => confirmRemoval();
   $('#deleteFile').onchange = updateRemoveDialog;
   $('#removeForm').onsubmit = event => {
     event.preventDefault();
     $('#removeDialog').close();
     // Keep the action shown to the user even if a different server version
     // responds to a poll while the confirmation is open.
-    const action = removal.canDismiss && !$('#deleteFile').checked ? 'dismiss' : 'delete';
-    void changeJob(removal.job, action);
+    const { targets, canDismiss: canKeep, bulk } = removal;
+    const deleteFiles = $('#deleteFile').checked;
+    removal = null;
+    if (bulk) resetFilters();
+    void changeJobs(targets, job => {
+      if (canKeep && (!deleteFiles || !downloadable(job))) return 'dismiss';
+      return 'delete';
+    });
   };
   document.querySelectorAll('[data-close]').forEach(button => {
     button.onclick = () => button.closest('dialog').close();

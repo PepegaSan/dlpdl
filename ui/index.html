@@ -76,6 +76,9 @@
           <input id="query" type="search" data-label="search" data-i18n="search" data-i18n-attr="placeholder" autocomplete="off">
         </label>
         <button id="refresh" class="square" data-label="refresh"><svg class="icon"><use href="#reload"/></svg></button>
+        <button id="clearList" type="button" class="delete" disabled aria-haspopup="dialog">
+          <svg class="icon" aria-hidden="true"><use href="#trash"/></svg><span data-i18n="clearList"></span>
+        </button>
       </div>
     </div>
     <section class="panel" data-label="queue">
@@ -166,12 +169,13 @@
       <div class="buttons"><button type="button" data-close data-i18n="back"></button><button class="primary" data-i18n="submit"></button></div>
     </form>
   </dialog>
-  <dialog id="removeDialog" aria-labelledby="removeTitle">
+  <dialog id="removeDialog" aria-labelledby="removeTitle" aria-describedby="removeName removeScope removeHint">
     <form id="removeForm">
-      <h2 id="removeTitle" data-i18n="removeTitle"></h2>
+      <h2 id="removeTitle"></h2>
       <p id="removeName"></p>
-      <label id="deleteChoice"><input type="checkbox" id="deleteFile"><span data-i18n="deleteFile"></span></label>
-      <p id="removeHint" class="note"></p>
+      <p id="removeScope" class="note" hidden></p>
+      <label id="deleteChoice"><input type="checkbox" id="deleteFile" checked><span></span></label>
+      <p id="removeHint" class="note" aria-live="polite"></p>
       <div class="buttons"><button type="button" data-close data-i18n="back" autofocus></button><button id="confirmRemove"></button></div>
     </form>
   </dialog>

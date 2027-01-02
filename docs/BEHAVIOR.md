@@ -78,7 +78,7 @@ Docker dev: `deploy/docker-compose.yml` mounts `../backend` into the container s
 - The server folder and the PC download are independent. Every downloadable job, including `save_target=nas`, is eligible for auto-save. Claim the id in `localStorage` before starting the download and use `navigator.locks` where available. Hidden tabs wait until visible. Search and filters never limit auto-save.
 - Manual **Save** stays available. A browser can block multiple automatic downloads or require confirmation.
 - Each tab sends one acknowledgement per greeting. Closing a tab clears the warning in its peers.
-- A finished job can be dismissed without deleting its media via `POST /api/jobs/{id}/dismiss` when the list response advertises `can_dismiss`. Deleting the server file requires a separate explicit choice. Legacy backends show a deletion warning instead.
+- Single removal and **Clear list** preselect server file deletion each time the dialog opens. The user can uncheck it to keep media via `POST /api/jobs/{id}/dismiss` when the list advertises `can_dismiss`. Legacy backends show a deletion warning. Bulk removal snapshots the current server's finished, failed and cancelled entries across filters. It skips new arrivals and jobs still running or queued at confirmation time. A failed deletion leaves the entry available for retry.
 - Jobs sorted by `created_at` (ids are random). Running jobs get **Cancel** (`POST /api/jobs/{id}/cancel`).
 - Failed jobs with a report get **Diagnose** (downloads `GET /api/jobs/{id}/diagnose`).
 - With `CLIP_DIRECT_TOKEN` set, a 401 prompts once for the token (stored in `localStorage`, sent as header and `?token=` on file links).

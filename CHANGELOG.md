@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.3 (web UI)
+
+- Added **Clear list** for finished, failed and cancelled downloads with a single confirmation across search and status filters.
+- Preselect server file deletion in both removal dialogs. Uncheck the box to keep server files. Active jobs and existing PC downloads are unaffected.
+
 ## 1.4.2
 
 - Prefer HLS master playlists and disable standalone audio tracks for video jobs. If only a named video and its matching audio playlist are available, the browser can combine them.
