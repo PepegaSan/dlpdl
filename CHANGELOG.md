@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.5
+
+- Fix long freezes and lost scenes when merging a frame-accurate cut with a segment-aligned clip. Normalize mismatched video time bases before concatenation without recompressing the video.
+- Check video, audio and container durations before and after the optional editing render. Reject broken timelines even when FFmpeg reports success.
+
 ## 1.4.4
 
 - Show the installed version in both the extension popup and the downloads header. Label the popup action “Clear streams” to distinguish it from clearing downloads.

@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 
 from aiohttp import web
 
+from . import __version__
 from .clip_parse import (
     ClipParseError,
     optional_clip_field,
@@ -254,7 +255,7 @@ async def api_create_job(request: web.Request) -> web.Response:
 
 
 async def api_list_jobs(_request: web.Request) -> web.Response:
-    return web.json_response({'jobs': runner.list_jobs(), 'can_dismiss': True})
+    return web.json_response({'jobs': runner.list_jobs(), 'can_dismiss': True, 'version': __version__})
 
 
 async def api_get_job(request: web.Request) -> web.Response:

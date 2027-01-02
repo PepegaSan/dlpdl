@@ -46,6 +46,8 @@ Output filenames are built from the **browser tab title** (sanitized, max ~60 ch
 
 Times in merge names use `M-SS` or `H-MM-SS` (no colons). If a file already exists, `-2`, `-3`, … is appended. Extension sends `page_title`, `clip_index`, and `clip_count` with each job.
 
+Before concatenating, Clip-Direct checks the time bases of local parts. Mismatched video tracks are remuxed onto a common 90 kHz clock. This keeps a copied HLS segment and a re-encoded cut on the same timeline. The merged duration is checked against the parts, including individual track durations when available. Exact merges also check the selected total before and after rendering. This catches a silent freeze even when the audio or container still has the requested duration.
+
 ### HLS clipping (`hls_clipper.py`)
 
 **Encode modes** (`clip_encode_mode` from extension / API):

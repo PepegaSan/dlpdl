@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Clip-Direct",
-  "version": "1.4.4",
+  "version": "1.4.5",
   "icons": {
     "16": "icons/icon16.png",
     "32": "icons/icon32.png",

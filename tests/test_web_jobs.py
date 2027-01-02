@@ -11,12 +11,14 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from conftest import needs_ffmpeg, probe
 
+from backend import __version__
+
 
 def test_project_extension_and_dashboard_share_the_release():
     root = Path(__file__).resolve().parents[1]
     version = tomllib.loads((root / 'pyproject.toml').read_text(encoding='utf-8'))['project']['version']
     manifest = json.loads((root / 'extension/manifest.json').read_text(encoding='utf-8'))
-    assert manifest['version'] == version
+    assert manifest['version'] == version == __version__
     html = (root / 'ui/index.html').read_text(encoding='utf-8')
     assert f'src="/app.js?v={version}"' in html
     assert f'href="/style.css?v={version}"' in html
@@ -80,6 +82,7 @@ def test_ready_job_can_be_downloaded_then_dismissed_without_deleting_file(api, t
         url = f'/api/jobs/{job_id}'
         listing = await (await client.get('/api/jobs')).json()
         assert listing['can_dismiss'] is True
+        assert listing['version'] == __version__
         job, = listing['jobs']
         assert job['save_target'] == target
         assert job['page_title'] == 'Demo'
@@ -237,6 +240,36 @@ def test_browser_ingest_checks_video_and_keeps_intentional_audio(
             assert job['status'] == 'ready' and job['downloadable'], job
             assert probe(str(tmp_path / job['filename']))[1] == expected
         assert original.read_bytes() == b'existing file'
+
+    run_api(api, check)
+
+
+@needs_ffmpeg
+def test_browser_merge_with_hour_boundary_and_aligned_second_part(api, tmp_path, hls_server):
+    def segments(count):
+        chunks = []
+        for i in range(count):
+            with urlopen(f'{hls_server}/plain/ts/seg_{i:03}.ts', timeout=5) as response:
+                chunks.append(response.read())
+        return b''.join(chunks)
+
+    a, b = segments(2), segments(1)
+
+    async def check(client):
+        job_id = await create(
+            client, merge_clips=True, clip_encode_mode='exact', post_render=True,
+            clips=[{'start': '59:59', 'end': '1:00:02'}, {'start': '1:05:24', 'end': '1:05:26'}],
+        )
+        url = f'/api/jobs/{job_id}'
+        response = await client.post(url + '/ingest', data=a + b, params={
+            'parts': f'3598:{len(a)};3924:{len(b)}', 'timeline_start': '3598',
+        })
+        assert response.status == 202
+        job = await wait_for_result(client, url)
+        assert job['status'] == 'ready', job
+        assert job['clip_ranges'] == [[3599, 3602], [3924, 3926]]
+        duration, kinds = probe(str(tmp_path / job['filename']))
+        assert kinds == {'video', 'audio'} and abs(duration - 5) < 0.3
 
     run_api(api, check)
 

@@ -9,13 +9,16 @@ Spec: docs/BEHAVIOR.md
 from __future__ import annotations
 
 import http.client
+import json
 import logging
+import math
 import os
 import re
 import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -1609,7 +1612,7 @@ def clip_local_media_window(
     if (
         actual is not None
         and seek <= 0.05
-        and actual <= dur + DURATION_TOLERANCE_SEC
+        and abs(actual - dur) <= 0.1
     ):
         if dest_path != src_path:
             shutil.copy2(src_path, dest_path)
@@ -1627,6 +1630,7 @@ def clip_local_media_window(
             'aresample=async=1:first_pts=0'
         ),
         '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20',
+        '-video_track_timescale', '90000',
         '-c:a', 'aac',
         '-avoid_negative_ts', 'make_zero',
         '-movflags', '+faststart',
@@ -1659,6 +1663,60 @@ def clip_local_media_window(
     return True, 'ok (exact-trim)'
 
 
+@dataclass(frozen=True)
+class _MergeInfo:
+    duration: float
+    video_base: str
+    audio_base: str
+    video_seconds: Optional[float]
+    audio_seconds: Optional[float]
+
+
+def _merge_info(path: str) -> Optional[_MergeInfo]:
+    """Container duration alone can conceal a video that ends at the first cut."""
+    proc = run_ffmpeg([
+        'ffprobe', '-v', 'error', '-protocol_whitelist', 'file',
+        '-show_entries', 'format=duration:stream=codec_type,time_base,duration',
+        '-of', 'json', path,
+    ], timeout=FFPROBE_TIMEOUT_SEC)
+    if proc.returncode:
+        return None
+
+    def seconds(track: dict) -> Optional[float]:
+        value = track.get('duration')
+        return None if value in (None, 'N/A') else float(value)
+
+    try:
+        data = json.loads(proc.stdout)
+        duration = float(data['format']['duration'])
+        if not math.isfinite(duration) or duration <= 0:
+            return None
+        tracks = data['streams']
+        video = next((s for s in tracks if s['codec_type'] == 'video'), {})
+        audio = next((s for s in tracks if s['codec_type'] == 'audio'), {})
+        return _MergeInfo(duration, video.get('time_base', ''), audio.get('time_base', ''),
+                          seconds(video), seconds(audio))
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def merge_timing_problem(
+    path: str, expected: float, count: int, *, require_video: bool = False, require_audio: bool = False,
+) -> str:
+    info = _merge_info(path)
+    if not info:
+        return 'Dauer des Zusammenschnitts konnte nicht geprüft werden.'
+    if (require_video and not info.video_base) or (require_audio and not info.audio_base):
+        return 'Eine Bild- oder Tonspur fehlt nach dem Zusammenfügen.'
+    # Allow for encoder delay / rounding at each join, but not a missing clip.
+    tolerance = max(0.35, 0.12 * count)
+    for label, duration in (('Datei', info.duration), ('Bild', info.video_seconds),
+                            ('Ton', info.audio_seconds)):
+        if duration is not None and (not math.isfinite(duration) or abs(duration - expected) > tolerance):
+            return f'Zeitfehler beim Zusammenfügen ({label}): {duration:.2f} s statt {expected:.2f} s.'
+    return ''
+
+
 def concat_local_mp4s(
     paths: list[str],
     dest: str,
@@ -1666,14 +1724,63 @@ def concat_local_mp4s(
     allow_encode: bool = True,
     shortest: bool = False,
 ) -> tuple[bool, str]:
-    """Concatenate local media files; stream copy first, optional re-encode fallback."""
-    usable = [p for p in paths if p and os.path.isfile(p) and os.path.getsize(p) > 0]
-    if not usable:
-        return False, 'concat: no parts'
-    if len(usable) == 1:
-        if os.path.abspath(usable[0]) != os.path.abspath(dest):
-            shutil.copy2(usable[0], dest)
+    """Normalize timestamps *before* feeding any parts to the concat demuxer."""
+    if not paths or any(not p or not os.path.isfile(p) or not os.path.getsize(p) for p in paths):
+        return False, 'concat: missing or empty part'
+    if len(paths) == 1:
+        if os.path.abspath(paths[0]) != os.path.abspath(dest):
+            shutil.copy2(paths[0], dest)
         return True, 'ok (one part)'
+    parts = []
+    for i, path in enumerate(paths):
+        info = _merge_info(path)
+        if not info:
+            return False, f'Teil {i + 1}: Zeitbasis konnte nicht geprüft werden.'
+        parts.append(info)
+    # A trimmed MP4 can use 1/15360 while an untouched TS remux uses 1/90000.
+    # FFmpeg can silently rescale the entire timeline of a later part by 5.86x.
+    video_bases = {part.video_base for part in parts}
+    audio_bases = {part.audio_base for part in parts}
+    if ('' in video_bases and len(video_bases) > 1) or ('' in audio_bases and len(audio_bases) > 1):
+        return False, 'Die Teile haben unterschiedliche Bild- oder Tonspuren.'
+    if len(audio_bases) > 1 and not allow_encode:
+        return False, 'Unterschiedliche Ton-Zeitbasen. Wähle „Exakter Schnitt“.'
+    normalize_video = len(video_bases) > 1 or len(audio_bases) > 1
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(paths[0]))) as tmp:
+        usable = []
+        for i, (path, info) in enumerate(zip(paths, parts)):
+            # MP4 audio uses the sample rate as its clock. Keep existing packets
+            # intact unless incompatible audio clocks require resampling.
+            change_audio = len(audio_bases) > 1 and info.audio_base != '1/48000'
+            change_video = normalize_video and info.video_base not in ('', '1/90000')
+            if not change_video and not change_audio:
+                usable.append(path)
+                continue
+            normalized = os.path.join(tmp, f'part_{i}.mp4')
+            args = ['ffmpeg', '-y', '-loglevel', 'error', '-i', path,
+                    '-map', '0:v:0?', '-map', '0:a:0?', '-c:v', 'copy']
+            if info.video_base:
+                args += ['-video_track_timescale', '90000']
+            args += ['-c:a', 'aac', '-ar', '48000'] if change_audio else ['-c:a', 'copy']
+            proc = run_ffmpeg([*args, normalized])
+            if proc.returncode or not os.path.isfile(normalized):
+                return False, f'Teil {i + 1}: Zeitbasis konnte nicht angeglichen werden.'
+            usable.append(normalized)
+        ok, detail = _concat_prepared(usable, dest, allow_encode=allow_encode, shortest=shortest)
+    if ok:
+        problem = merge_timing_problem(
+            dest, sum(p.duration for p in parts), len(parts),
+            require_video=bool(parts[0].video_base), require_audio=bool(parts[0].audio_base),
+        )
+        if problem:
+            _safe_remove(dest)
+            return False, problem
+    return ok, detail
+
+
+def _concat_prepared(
+    usable: list[str], dest: str, *, allow_encode: bool, shortest: bool,
+) -> tuple[bool, str]:
     list_path = f'{dest}.concat.txt'
     with open(list_path, 'w', encoding='utf-8') as fh:
         for path in usable:

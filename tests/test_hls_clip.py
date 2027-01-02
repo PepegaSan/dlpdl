@@ -1,16 +1,73 @@
 """End-to-end clips against locally generated HLS streams (needs ffmpeg)."""
 
 import os
+import subprocess
 
 import pytest
 from conftest import needs_ffmpeg, probe
 
 from backend import diagnostics
-from backend.hls_clipper import HttpFetcher, clip_hls_to_file, remux_browser_payload
+from backend.hls_clipper import (
+    HttpFetcher, clip_hls_to_file, concat_local_mp4s, merge_timing_problem, remux_browser_payload,
+)
 
 pytestmark = needs_ffmpeg
 
 START, END = 5.0, 11.0
+
+
+@pytest.mark.parametrize('clocks', [(15360, 90000), (90000, 15360)])
+def test_merge_mixed_time_bases_preserves_both_scenes(tmp_path, clocks):
+    # 30 fps x264 trim vs. a copied TS segment. The reverse order formerly
+    # produced a normal-looking file duration but lost the entire second scene.
+    parts = []
+    for color, clock in zip(('red', 'blue'), clocks):
+        part = str(tmp_path / f'{color}.mp4')
+        subprocess.run([
+            'ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', f'color={color}:size=64x48:r=30',
+            '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo', '-t', '2',
+            '-c:v', 'libx264', '-video_track_timescale', str(clock), '-c:a', 'aac', part,
+        ], check=True, timeout=20)
+        parts.append(part)
+    dest = str(tmp_path / 'joined.mp4')
+    ok, detail = concat_local_mp4s(parts, dest, allow_encode=False)
+    assert ok and 'copy' in detail, detail
+    assert not merge_timing_problem(dest, 4, 2)
+    rgb = subprocess.check_output([
+        'ffmpeg', '-v', 'error', '-i', dest, '-an', '-vf', 'fps=2,scale=2:2',
+        '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1',
+    ], timeout=20)
+    assert len(rgb) == 8 * 12
+    assert [r > b for r, b in zip(rgb[::12], rgb[2::12])] == [True] * 4 + [False] * 4
+    assert sorted(p.name for p in tmp_path.iterdir()) == ['blue.mp4', 'joined.mp4', 'red.mp4']
+
+
+def test_timing_check_detects_short_video_even_when_audio_covers_the_merge(tmp_path):
+    dest = str(tmp_path / 'short-video.mp4')
+    subprocess.run([
+        'ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=red:size=64x48:r=30:d=2',
+        '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo:d=4',
+        '-c:v', 'libx264', '-c:a', 'aac', dest,
+    ], check=True, timeout=20)
+    assert 'Bild' in merge_timing_problem(dest, 4, 2)
+
+
+def test_audio_clock_mismatch_respects_copy_only(tmp_path):
+    parts = []
+    for hz in (44100, 48000):
+        path = str(tmp_path / f'{hz}.mp4')
+        subprocess.run([
+            'ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', f'anullsrc=r={hz}:cl=stereo:d=2',
+            '-c:a', 'aac', path,
+        ], check=True, timeout=20)
+        parts.append(path)
+    dest = str(tmp_path / 'joined.mp4')
+    assert not concat_local_mp4s(parts, dest, allow_encode=False)[0]
+    assert not os.path.exists(dest)
+    ok, detail = concat_local_mp4s(parts, dest)
+    assert ok, detail
+    assert not merge_timing_problem(dest, 4, 2, require_audio=True)
+    assert merge_timing_problem(dest, 4, 2, require_video=True)
 
 
 def _clip(base, tmp_path, stream, mode, prefix='range'):

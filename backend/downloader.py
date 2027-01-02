@@ -34,6 +34,7 @@ from .hls_clipper import (
     ffmpeg_header_args,
     ffmpeg_http_input_extras,
     finalize_mp4_for_editor,
+    merge_timing_problem,
     normalize_http_headers,
     probe_progressive_media_url,
     raise_if_cancelled,
@@ -105,6 +106,16 @@ class JobSpec:
     def output_problem(self, path: str) -> str:
         # A requested audio rendition is valid, including for browser HLS.
         return '' if self.download_type == 'audio' else video_track_problem(path)
+
+    def merge_problem(self, path: str) -> str:
+        # Compare against selected ranges as well as against the actual parts.
+        # Preserve mode intentionally includes complete segments at the edges.
+        if not self.merge_clips or self.clip_encode_mode != 'exact' or len(self.clip_ranges) < 2:
+            return ''
+        expected = sum(end - start for start, end in self.clip_ranges)
+        if expected == float('inf'):
+            return ''
+        return merge_timing_problem(path, expected, len(self.clip_ranges))
 
 
 @dataclass
@@ -390,7 +401,9 @@ class JobRunner:
             src.close()
 
         self._update(job_id, status='running', msg=f'Merge {total} Teile…', progress=0.94)
-        ok, concat_detail = concat_local_mp4s(remuxed, out_mp4)
+        ok, concat_detail = concat_local_mp4s(
+            remuxed, out_mp4, allow_encode=spec.clip_encode_mode == 'exact',
+        )
         if not ok:
             return False, concat_detail
         return True, f'{concat_detail}; {"; ".join(details)}'
@@ -568,6 +581,8 @@ class JobRunner:
                     )
         finally:
             _remove_quiet(raw_path)
+        if ok and (problem := spec.merge_problem(out_mp4)):
+            ok, detail = False, problem
         if not ok:
             self.fail_job(job_id, detail)
             _remove_quiet(out_mp4)
@@ -608,7 +623,7 @@ class JobRunner:
 
         raise_if_cancelled()
         # Verify the actual result even after an exact trim, merge or rerender.
-        if problem := spec.output_problem(out_mp4):
+        if problem := spec.output_problem(out_mp4) or spec.merge_problem(out_mp4):
             self.fail_job(job_id, problem)
             _remove_quiet(out_mp4)
             return False, problem
@@ -1129,7 +1144,7 @@ class _DownloadWorker:
             if not ok:
                 log.warning('job %s: %s', self.job_id, detail)
         self._reported_finished = True
-        if problem := self.spec.output_problem(filepath):
+        if problem := self.spec.output_problem(filepath) or self.spec.merge_problem(filepath):
             self._fail(problem)
             return
         self._result_file = filepath
@@ -1446,6 +1461,9 @@ class _DownloadWorker:
             if not trim_ok:
                 log.warning('merge tail trim: %s', trim_detail)
 
+            if problem := self.spec.merge_problem(merged_name):
+                _remove_quiet(merged_name)
+                return self._fail(problem)
             self._mark_finished(
                 merged_name,
                 msg=f'Merged: {len(part_paths)} parts ({self.spec.clip_encode_mode})',
